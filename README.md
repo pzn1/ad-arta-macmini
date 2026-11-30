@@ -99,17 +99,18 @@ Choices, from measurements (Nov 2026):
   the Frame entering Art Mode puts the Apple TV to sleep over HDMI-CEC.
 - **Kept-open connections.** Opening a TLS websocket to the Frame takes
   ~1.4 s, so one art and one remote connection stay open; an action takes
-  ~0.1 s. When the Frame turns itself off at night they drop; they reopen as
-  soon as it is back on (its motion sensor wakes it before the remote press).
-  Any problem falls back to fresh connections.
+  ~0.1 s. They are closed while the Frame is off or in standby (in standby it
+  still answers but never carries out a change), and reopen as soon as it is
+  back on (its motion sensor often wakes it before the remote press). Any
+  problem falls back to fresh connections.
 - **No fixed sleeps.** samsungtvws waits 1 s after every command by default;
   here every step waits for the TV's answer instead.
 - **Wake order.** The input key is sent before Art Mode off, so the HDMI handshake
   starts during the Frame's transition. The remaining ~5 s of black (or a
   short "No signal") is the Apple TV waking up.
-- **Fallbacks.** TV fully off: Wake-on-LAN, but only once Companion has
-  confirmed the wake; on sleep it is left off. A failed action is retried once. Art service stopped (the Frame
-  does this after a while on HDMI): a short power key press restarts it.
+- **Fallbacks.** TV off or in standby: Wake-on-LAN at once on wake; on sleep
+  it is left off. A failed action is retried once. Art service stopped (the
+  Frame does this after a while on HDMI): a short power key press restarts it.
 
 ## Troubleshooting
 

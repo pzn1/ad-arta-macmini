@@ -13,7 +13,7 @@ RETRY_AFTER = 2.0  # seconds before the one retry of a failed TV action
 
 class TV(Protocol):
     def go_to_art(self) -> None: ...
-    def go_to_tv(self, wake: bool) -> bool: ...
+    def go_to_tv(self) -> None: ...
 
 
 class Bridge:
@@ -24,18 +24,12 @@ class Bridge:
     worker applies it as soon as the running action is done. A failed action
     is retried once; otherwise the TV would stay wrong until the Apple TV's
     next power change.
-
-    A wake reported with confirmed=False (MRP's early signal) may be false,
-    so it doesn't turn on a TV that is off: go_to_tv(wake=False) then
-    returns False, and runs again once the wake is confirmed.
     """
 
     def __init__(self, tv: TV) -> None:
         self.tv = tv
         self._appletv_on: bool | None = None
         self._wanted = False
-        self._confirmed = True
-        self._tv_left_off = False  # go_to_tv skipped: TV off, wake unconfirmed
         self._changed = asyncio.Event()
         self._worker: asyncio.Task | None = None
 
@@ -43,7 +37,7 @@ class Bridge:
     def appletv_on(self) -> bool | None:
         return self._appletv_on
 
-    def appletv_power_changed(self, on: bool, confirmed: bool = True) -> None:
+    def appletv_power_changed(self, on: bool) -> None:
         """Called on every power report, including the first one after (re)connecting.
 
         The first report ever only records the state. After that, only real
@@ -51,20 +45,10 @@ class Bridge:
         say, watching a TV app with the Samsung remote.
         """
         previous, self._appletv_on = self._appletv_on, on
-        if previous is None:
-            return
-        if previous == on:
-            if on and confirmed and not self._confirmed:
-                self._confirmed = True
-                if self._tv_left_off:
-                    self._start()
+        if previous is None or previous == on:
             return
         log.info("Apple TV turned %s", "on" if on else "off")
         self._wanted = on
-        self._confirmed = confirmed
-        self._start()
-
-    def _start(self) -> None:
         self._changed.set()
         if self._worker is None or self._worker.done():
             self._worker = asyncio.ensure_future(self._run())
@@ -73,15 +57,9 @@ class Bridge:
         retried = False
         while self._changed.is_set():
             self._changed.clear()
+            action = self.tv.go_to_tv if self._wanted else self.tv.go_to_art
             try:
-                self._tv_left_off = False
-                if not self._wanted:
-                    await asyncio.to_thread(self.tv.go_to_art)
-                elif await asyncio.to_thread(self.tv.go_to_tv, self._confirmed) is False:
-                    log.info("TV is off: waking it once the Apple TV's wake is confirmed")
-                    self._tv_left_off = True
-                    if self._confirmed:  # confirmed while the action ran
-                        self._changed.set()
+                await asyncio.to_thread(action)
                 retried = False
             except Exception:
                 log.exception("Could not update the TV")

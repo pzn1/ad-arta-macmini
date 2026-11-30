@@ -20,7 +20,7 @@ class FakeWatcher:
     def wake_context(self):
         return ""
 
-    def _report(self, state, confirmed=True):
+    def _report(self, state):
         self.reports.append(state)
         self.bridge.appletv_on = state == ON
 
@@ -120,10 +120,9 @@ class FakeBridge:
         self.appletv_on = None
         self.reports = []
 
-    def appletv_power_changed(self, on, confirmed=True):
+    def appletv_power_changed(self, on):
         self.appletv_on = on
         self.reports.append(on)
-        self.confirmed = confirmed
 
 
 class FakePower:
@@ -174,7 +173,6 @@ def test_lost_connection_ends_the_wake_check(monkeypatch):
         atv = FakeATV([Protocol.Companion, Protocol.MRP])
         watcher, task = await start_watcher(monkeypatch, atv)
         atv.power.get(Protocol.MRP).listener.powerstate_update(OFF, ON)  # wake
-        assert watcher.bridge.confirmed is False  # MRP's wake is unconfirmed
         watcher.connection_lost(OSError("gone"))
         await asyncio.sleep(0.1)  # past CONFIRM_WITHIN, still reconnecting
         task.cancel()

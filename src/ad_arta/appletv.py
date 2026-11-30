@@ -60,7 +60,7 @@ class _EarlyWake(PowerListener):
         log.info("Apple TV MRP: %s -> %s%s", old_state.name, new_state.name, detail)
         if new_state != PowerState.On or was_on is True:
             return
-        w._report(PowerState.On, confirmed=False)
+        w._report(PowerState.On)
         self.cancel()
         if was_on is False:  # None: the bridge only recorded it, nothing to undo
             self._woke_at = time.monotonic()
@@ -116,9 +116,9 @@ class AppleTVWatcher(PowerListener, DeviceListener):
     def connection_closed(self) -> None:
         self._disconnected.set()
 
-    def _report(self, state: PowerState, confirmed: bool = True) -> None:
+    def _report(self, state: PowerState) -> None:
         if state == PowerState.On:
-            self.bridge.appletv_power_changed(True, confirmed)
+            self.bridge.appletv_power_changed(True)
         elif state == PowerState.Off:
             if self.bridge.appletv_on is not False:
                 self._off_since = time.monotonic()

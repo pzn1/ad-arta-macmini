@@ -228,11 +228,42 @@ def test_tv_back_on_skips_the_reopen_backoff(tmp_path, monkeypatch):
     assert tv._warm_art._next_try == 99.0
 
 
-def test_power_not_probed_while_both_connections_open(tmp_path, monkeypatch):
+def test_power_checked_only_now_and_then_while_both_connections_open(tmp_path, monkeypatch):
+    now = [100.0]
+    monkeypatch.setattr(tv_mod.time, "monotonic", lambda: now[0])
     tv = make_tv(tmp_path)
     tv._warm_art.client, tv._warm_remote.client = FakeArt("on"), FakeRemote()
-    monkeypatch.setattr(tv, "power_state", no_fresh)
+    probes = []
+    monkeypatch.setattr(tv, "power_state", lambda timeout=8: probes.append(now[0]) or "on")
     tv._watch_power()
+    now[0] += 2
+    tv._watch_power()  # too soon: no probe
+    now[0] += tv_mod.POWER_CHECK_EVERY
+    tv._watch_power()
+    assert probes == [100.0, 102.0 + tv_mod.POWER_CHECK_EVERY]
+    assert tv._warm_art.client is not None
+
+
+def test_connections_closed_and_kept_closed_while_tv_in_standby(tmp_path, monkeypatch):
+    # A Frame in standby answers on open connections but never carries out a
+    # change; a wake should go straight to Wake-on-LAN instead.
+    tv = make_tv(tmp_path)
+    art, remote = FakeArt("on"), FakeRemote()
+    tv._warm_art.client, tv._warm_remote.client = art, remote
+    monkeypatch.setattr(tv, "power_state", lambda timeout=8: "standby")
+    tv._watch_power()
+    assert tv._warm_art.client is None and tv._warm_remote.client is None
+    assert art.closed and remote.closed
+    assert tv._probed_power == "standby"  # the keeper loop opens nothing now
+
+
+def test_wake_from_standby_goes_straight_to_wake_on_lan(tmp_path, monkeypatch):
+    tv = make_tv(tmp_path, input_key="")
+    woken = []
+    monkeypatch.setattr(tv, "ensure_on", lambda: woken.append(True) or True)
+    monkeypatch.setattr(tv, "set_art_mode", lambda on, just_woke=False: woken.append((on, just_woke)))
+    tv.go_to_tv()
+    assert woken == [True, (False, True)]
 
 
 def test_fresh_input_key_runs_alongside_leaving_art_mode(tmp_path, monkeypatch):
@@ -302,19 +333,6 @@ def test_power_key_uses_warm_remote(tmp_path, monkeypatch):
     assert sent == [("KEY_POWER", 1)]
 
 
-def test_unconfirmed_wake_does_not_wake_a_tv_that_is_off(tmp_path, monkeypatch):
-    tv = make_tv(tmp_path)
-    monkeypatch.setattr(tv, "power_state", lambda timeout=8: "standby")
-    monkeypatch.setattr(tv, "ensure_on", no_fresh)  # no Wake-on-LAN
-    monkeypatch.setattr(tv, "_remote", no_fresh)    # no input key either
-    assert tv.go_to_tv(wake=False) is False
-    fresh = []
-    monkeypatch.setattr(tv, "ensure_on", lambda: True)
-    monkeypatch.setattr(tv, "_remote", lambda *a, **kw: FakeRemote())
-    monkeypatch.setattr(tv, "set_art_mode", lambda on, just_woke=False: fresh.append(just_woke))
-    assert tv.go_to_tv(wake=True) is True and fresh == [True]
-
-
 def test_warm_keeps_a_connection_installed_while_opening():
     other, opened = FakeClient(), []
 
@@ -354,21 +372,3 @@ def test_warm_change_gives_up_quickly(tmp_path):
     tv._warm_art.client = art
     tv.go_to_tv()
     assert seen == [tv_mod.WARM_CONFIRM_TIMEOUT]
-
-
-def test_unconfirmed_wake_leaves_tv_in_standby_alone(tmp_path, monkeypatch):
-    # A Frame in standby answers get_artmode on the warm connection but never
-    # confirms the change. An unconfirmed wake must not then Wake-on-LAN it.
-    tv = make_tv(tmp_path, input_key="")
-    art = FakeArt("on")
-
-    def no_confirm(wanted, timeout=None):
-        raise tv_mod.exceptions.ConnectionFailure("Websocket Time out")
-
-    art.set_artmode_confirmed = no_confirm
-    tv._warm_art.client = art
-    monkeypatch.setattr(tv, "power_state", lambda timeout=8: "standby")
-    monkeypatch.setattr(tv, "ensure_on", no_fresh)
-    monkeypatch.setattr(tv, "set_art_mode", no_fresh)
-    assert tv.go_to_tv(wake=False) is False
-    assert tv._warm_art.client is None  # dropped

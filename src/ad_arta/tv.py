@@ -46,10 +46,14 @@ WARM_REPLY_TIMEOUT = 0.5      # get_artmode on a warm connection (normally ~20 m
 WARM_CONFIRM_TIMEOUT = 3.0
 WARM_READY_WAIT = 2.0         # opening one: don't hold up the keeper for a late art service
 REOPEN_BACKOFF = (5.0, 60.0)  # first and max wait after a failed open
-# While a connection is down, the keeper checks the TV's power (REST, ~0.1 s)
-# and reopens as soon as it turns on. The Frame turns itself off at night and
-# its motion sensor turns it back on seconds before the remote is pressed.
+# The keeper checks the TV's power (REST, ~0.1 s): every loop while a
+# connection is down, so it reopens as soon as the TV turns on (the Frame
+# turns itself off at night, and its motion sensor turns it back on seconds
+# before the remote is pressed), and every POWER_CHECK_EVERY while both are
+# open, to close them when the TV goes to standby. A Frame in standby still
+# answers on them but never carries out a change, which cost 3 s per try.
 POWER_PROBE_TIMEOUT = 1.0
+POWER_CHECK_EVERY = 15.0
 # For this long after the keeper saw the TV turn on, its art service may
 # still be joining (7 s seen): wait for it like after a Wake-on-LAN.
 JUST_ON = 20.0
@@ -129,6 +133,7 @@ class FrameTV:
         self._warm_remote = _Warm("remote", self._open_warm_remote)
         self._warm_started = False
         self._probed_power: str | None = None
+        self._last_probe = float("-inf")
         self._on_since = float("-inf")  # when the keeper saw the TV turn on
 
     # --- actions -----------------------------------------------------------
@@ -142,33 +147,24 @@ class FrameTV:
             return
         self.set_art_mode(True, just_woke=self._just_turned_on())
 
-    def go_to_tv(self, wake: bool = True) -> bool:
-        """Leave Art Mode for the Apple TV's input.
-
-        With wake=False a TV that is off is left off (the Apple TV's wake
-        may be a false alarm): return False, to be called again with
-        wake=True once the wake is confirmed.
+    def go_to_tv(self) -> None:
+        """Leave Art Mode for the Apple TV's input, waking the TV if it is off.
 
         The input key goes first, so the HDMI handshake starts while the
         Frame leaves Art Mode. On a warm connection it takes ~10 ms; a fresh
         one takes ~1.4 s to open, so then it runs alongside instead. A key
         that can't be sent is only logged: Art Mode is turned off regardless.
         """
-        if not wake and self._warm_art.client is None and self.power_state() != "on":
-            return False
         sender = None
         if self.cfg.input_key and not self._send_key_warm(self.cfg.input_key):
             sender = self._start_key_sender()
         try:
             if not self._set_art_mode_warm("off"):
-                if not wake and self.power_state() != "on":
-                    return False  # the warm connection was to a TV in standby
                 woke = self.ensure_on()
                 if woke and sender is not None:
                     sender.join()  # that key went to a TV that was off: again
                     sender = self._start_key_sender()
                 self.set_art_mode(False, just_woke=woke or self._just_turned_on())
-            return True
         finally:
             if sender is not None:
                 sender.join()
@@ -188,9 +184,10 @@ class FrameTV:
             while True:
                 try:
                     self._watch_power()
-                    # Remote first: it opens fast and carries the input key.
-                    for warm in (self._warm_remote, self._warm_art):
-                        warm.keep()
+                    if self._probed_power == "on":
+                        # Remote first: it opens fast and carries the input key.
+                        for warm in (self._warm_remote, self._warm_art):
+                            warm.keep()
                 except Exception:  # never let the keeper die
                     log.exception("Warm connection keeper failed")
                     time.sleep(REOPEN_BACKOFF[1])  # a bug: don't log it every 2 s
@@ -199,13 +196,18 @@ class FrameTV:
         threading.Thread(target=loop, name="tv-warm", daemon=True).start()
 
     def _watch_power(self) -> None:
-        """While a warm connection is down, reopen as soon as the TV turns on."""
+        """Reopen warm connections as soon as the TV turns on; close them in standby."""
         warms = (self._warm_art, self._warm_remote)
-        if all(w.client is not None for w in warms):
-            self._probed_power = "on"
+        now = time.monotonic()
+        if all(w.client is not None for w in warms) and now - self._last_probe < POWER_CHECK_EVERY:
             return
+        self._last_probe = now
         state = self.power_state(timeout=POWER_PROBE_TIMEOUT)
-        if state == "on" and self._probed_power != "on":
+        if state == "standby":
+            for w in warms:
+                with w.lock:
+                    w.drop("TV is in standby")
+        elif state == "on" and self._probed_power != "on":
             log.debug("TV is on again (was %s), reopening connections", self._probed_power)
             if self._probed_power is not None:  # not at startup: a real turn-on
                 self._on_since = time.monotonic()
