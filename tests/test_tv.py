@@ -216,11 +216,55 @@ def test_set_art_mode_reconnects_while_tv_starts_up(tmp_path, monkeypatch):
     assert art.set_calls == ["off"] and tv.power_presses == 0
 
 
+def test_press_waits_and_is_dropped_on_a_newer_report(tmp_path, monkeypatch):
+    tv, art = tv_with_fake_art(tmp_path, monkeypatch, ready=False, mode="off")
+    waits = []
+
+    def newer_meanwhile():
+        waits.append(1)
+        return False
+
+    tv.set_art_mode(True, may_press=newer_meanwhile)
+    assert waits == [1] and tv.power_presses == 0 and art.set_calls == []
+
+    tv.set_art_mode(True, may_press=lambda: True)
+    assert tv.power_presses == 1 and art.set_calls == ["on"]
+
+
+def test_go_to_art_delays_the_press_until_after_sleep(tmp_path, monkeypatch):
+    import threading
+
+    tv, art = tv_with_fake_art(tmp_path, monkeypatch, ready=False, mode="off")
+    monkeypatch.setattr(tv, "power_state", lambda timeout=8: "on")
+    monkeypatch.setattr(tv, "_set_art_mode_warm", lambda wanted: False)
+    monkeypatch.setattr(tv_mod, "PRESS_AFTER_SLEEP", 0.2)
+    newer = threading.Event()
+    start = tv_mod.time.monotonic()
+    tv.go_to_art(newer)
+    assert tv_mod.time.monotonic() - start >= 0.2 and tv.power_presses == 1
+
+    newer.set()  # the Apple TV woke during the wait
+    tv.power_presses = 0
+    art.ready = False
+    tv.go_to_art(newer)
+    assert tv.power_presses == 0
+
+
+def test_cli_art_on_presses_at_once(tmp_path, monkeypatch):
+    tv, art = tv_with_fake_art(tmp_path, monkeypatch, ready=False, mode="off")
+    monkeypatch.setattr(tv, "power_state", lambda timeout=8: "on")
+    monkeypatch.setattr(tv, "_set_art_mode_warm", lambda wanted: False)
+    monkeypatch.setattr(tv_mod, "PRESS_AFTER_SLEEP", 60)
+    tv.go_to_art()
+    assert tv.power_presses == 1
+
+
 def test_go_to_art_passes_wake_state(tmp_path, monkeypatch):
     tv = make_tv(tmp_path)
     seen = []
     monkeypatch.setattr(tv, "power_state", lambda timeout=8: "on")
-    monkeypatch.setattr(tv, "set_art_mode", lambda on, just_woke: seen.append((on, just_woke)))
+    monkeypatch.setattr(tv, "set_art_mode",
+                        lambda on, just_woke, may_press=None: seen.append((on, just_woke)))
     tv.go_to_art()
     tv._on_since = tv_mod.time.monotonic()  # the keeper just saw the TV turn on
     tv.go_to_art()

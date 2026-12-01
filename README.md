@@ -110,7 +110,9 @@ Choices, from measurements (Nov 2026):
   short "No signal") is the Apple TV waking up.
 - **Fallbacks.** TV off or in standby: Wake-on-LAN at once on wake; on sleep
   it is left off. A failed action is retried once. Art service stopped (the
-  Frame does this after a while on HDMI): a short power key press restarts it.
+  Frame does this after a while on HDMI): a short power key press restarts it,
+  30 s after the Apple TV sleeps (an earlier press woke it again over CEC, and
+  the next wake often hung); waking it during those 30 s cancels the press.
 
 ## Troubleshooting
 

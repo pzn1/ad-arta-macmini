@@ -11,6 +11,7 @@ from __future__ import annotations
 import logging
 import threading
 import time
+from collections.abc import Callable
 
 import urllib3
 import websocket
@@ -34,6 +35,11 @@ urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
 # the key is pressed at once.
 READY_WAIT_BEFORE_WAKE = 8.0
 WAKE_WAIT = 20.0
+# After the Apple TV goes to sleep, wait this long before pressing power: a
+# press while it was still settling into sleep woke it again over HDMI-CEC,
+# and the wakes that followed a press were the ones that hung (Nov-Dec 2026).
+# A new Apple TV wake during the wait cancels the press.
+PRESS_AFTER_SLEEP = 30.0
 REMOTE_WAKE_TIMEOUT = 20.0
 WOL_TIMEOUT = 60.0            # keep sending Wake-on-LAN this long (one start took >30 s)
 
@@ -138,14 +144,22 @@ class FrameTV:
 
     # --- actions -----------------------------------------------------------
 
-    def go_to_art(self) -> None:
+    def go_to_art(self, interrupted: threading.Event | None = None) -> None:
+        """Switch to Art Mode. With `interrupted` (the Apple TV just slept),
+        a power press waits until PRESS_AFTER_SLEEP and is dropped if
+        `interrupted` is set meanwhile."""
+        press_at = time.monotonic() + PRESS_AFTER_SLEEP
         if self._set_art_mode_warm("on"):
             return
         if self.power_state() != "on":
             # Off is already dark: don't wake the TV just to show art.
             log.info("TV is off, leaving it off")
             return
-        self.set_art_mode(True, just_woke=self._just_turned_on())
+        may_press = None
+        if interrupted is not None:
+            def may_press() -> bool:
+                return not interrupted.wait(max(0.0, press_at - time.monotonic()))
+        self.set_art_mode(True, just_woke=self._just_turned_on(), may_press=may_press)
 
     def go_to_tv(self) -> None:
         """Leave Art Mode for the Apple TV's input, waking the TV if it is off.
@@ -382,8 +396,12 @@ class FrameTV:
                 time.sleep(min(1.0, max(0.0, deadline - time.monotonic())))
             art.close()
 
-    def set_art_mode(self, on: bool, just_woke: bool = False) -> None:
-        """Set Art Mode over a fresh connection, waking the art service if needed."""
+    def set_art_mode(self, on: bool, just_woke: bool = False,
+                     may_press: Callable[[], bool] | None = None) -> None:
+        """Set Art Mode over a fresh connection, waking the art service if needed.
+
+        `may_press`, if given, is asked before pressing power; False skips it.
+        """
         wanted = "on" if on else "off"
         art = None
         try:
@@ -406,8 +424,14 @@ class FrameTV:
             if not art.ready:
                 # The power press may flip Art Mode the wrong way; the state is
                 # read and set explicitly below, so it ends up right either way.
-                log.info("Art Mode service isn't running, pressing power to wake it")
                 art.close()
+                if may_press is not None:
+                    log.info("Art Mode service isn't running, pressing power %.0fs after sleep",
+                             PRESS_AFTER_SLEEP)
+                    if not may_press():
+                        log.info("Apple TV changed meanwhile, not pressing power")
+                        return
+                log.info("Art Mode service isn't running, pressing power to wake it")
                 self._press_power()
                 art = self._open_art_when_ready(WAKE_WAIT)
                 if art is None:
