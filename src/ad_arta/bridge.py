@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import asyncio
 import logging
-import threading
 from typing import Protocol
 
 log = logging.getLogger(__name__)
@@ -13,7 +12,7 @@ RETRY_AFTER = 2.0  # seconds before the one retry of a failed TV action
 
 
 class TV(Protocol):
-    def go_to_art(self, interrupted: threading.Event | None = None) -> None: ...
+    def go_to_art(self) -> None: ...
     def go_to_tv(self) -> None: ...
 
 
@@ -32,8 +31,6 @@ class Bridge:
         self._appletv_on: bool | None = None
         self._wanted = False
         self._changed = asyncio.Event()
-        # Set by a newer report, so a running action's waits can end early.
-        self._newer = threading.Event()
         self._worker: asyncio.Task | None = None
 
     @property
@@ -53,7 +50,6 @@ class Bridge:
         log.info("Apple TV turned %s", "on" if on else "off")
         self._wanted = on
         self._changed.set()
-        self._newer.set()
         if self._worker is None or self._worker.done():
             self._worker = asyncio.ensure_future(self._run())
 
@@ -61,12 +57,9 @@ class Bridge:
         retried = False
         while self._changed.is_set():
             self._changed.clear()
-            self._newer.clear()
+            action = self.tv.go_to_tv if self._wanted else self.tv.go_to_art
             try:
-                if self._wanted:
-                    await asyncio.to_thread(self.tv.go_to_tv)
-                else:
-                    await asyncio.to_thread(self.tv.go_to_art, self._newer)
+                await asyncio.to_thread(action)
                 retried = False
             except Exception:
                 log.exception("Could not update the TV")

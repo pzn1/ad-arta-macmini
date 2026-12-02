@@ -66,13 +66,10 @@ def test_art_mode_returns_none_when_art_service_silent(tmp_path, monkeypatch):
 
 
 class FakeArt:
-    """Stands in for FrameArt. `ready_after_power` decides if a press helps."""
+    """Stands in for FrameArt."""
 
-    def __init__(self, tv, ready=True, ready_after_power=True, mode="off",
-                 get_fails=False):
-        self.tv = tv
+    def __init__(self, ready=True, mode="off", get_fails=False):
         self.ready = ready
-        self.ready_after_power = ready_after_power
         self.mode = mode
         self.get_fails = get_fails
         self.opened_with = None
@@ -88,8 +85,6 @@ class FakeArt:
         if self.unreachable_opens:
             self.unreachable_opens -= 1
             raise ConnectionRefusedError("TV is switching")
-        if self.tv.power_presses and self.ready_after_power:
-            self.ready = True
 
     def get_artmode(self):
         from samsungtvws import exceptions
@@ -107,19 +102,12 @@ class FakeArt:
 
 def tv_with_fake_art(tmp_path, monkeypatch, **art_kw):
     tv = make_tv(tmp_path)
-    tv.power_presses = 0
-
-    def press():
-        tv.power_presses += 1
-
     unreachable = art_kw.pop("unreachable_opens", 0)
-    art = FakeArt(tv, **art_kw)
+    art = FakeArt(**art_kw)
     art.unreachable_opens = unreachable
     monkeypatch.setattr(tv, "_art", lambda: art)
-    monkeypatch.setattr(tv_mod, "WAKE_WAIT", 0.3)
     monkeypatch.setattr(tv_mod, "READY_WAIT", 0.3)
     monkeypatch.setattr(tv_mod.time, "sleep", lambda s: None)
-    monkeypatch.setattr(tv, "_press_power", press)
     return tv, art
 
 
@@ -127,7 +115,6 @@ def test_set_art_mode_when_service_running(tmp_path, monkeypatch):
     tv, art = tv_with_fake_art(tmp_path, monkeypatch, ready=True, mode="off")
     tv.set_art_mode(True)
     assert art.set_calls == ["on"]
-    assert tv.power_presses == 0
     assert art.closed
 
 
@@ -137,30 +124,12 @@ def test_set_art_mode_already_in_wanted_state(tmp_path, monkeypatch):
     assert art.set_calls == []
 
 
-def test_set_art_mode_wakes_stopped_service_with_power_key(tmp_path, monkeypatch):
+def test_set_art_mode_leaves_tv_alone_when_service_stopped(tmp_path, monkeypatch):
+    # A power press would restart the service, but it also woke the Apple TV.
     tv, art = tv_with_fake_art(tmp_path, monkeypatch, ready=False, mode="off")
     tv.set_art_mode(True)
-    # Missing service: don't wait before pressing the key.
-    assert art.opened_with == (tv_mod.READY_WAIT_BEFORE_WAKE, 0)
-    assert tv.power_presses == 1
-    assert art.set_calls == ["on"]
-
-
-def test_set_art_mode_after_power_key_flipped_it_already(tmp_path, monkeypatch):
-    # The press itself switched to Art Mode: nothing more to send.
-    tv, art = tv_with_fake_art(tmp_path, monkeypatch, ready=False, mode="on")
-    tv.set_art_mode(True)
-    assert tv.power_presses == 1
-    assert art.set_calls == []
-
-
-def test_set_art_mode_service_never_starts(tmp_path, monkeypatch):
-    tv, art = tv_with_fake_art(
-        tmp_path, monkeypatch, ready=False, ready_after_power=False
-    )
-    with pytest.raises(RuntimeError, match="didn't start"):
-        tv.set_art_mode(True)
-    assert tv.power_presses == 1
+    # Missing service: don't wait for it.
+    assert art.opened_with == (tv_mod.ART_READY_WAIT, 0)
     assert art.set_calls == []
     assert art.closed
 
@@ -171,33 +140,12 @@ def test_set_art_mode_gives_friendly_error_when_service_stops_answering(
     tv, art = tv_with_fake_art(tmp_path, monkeypatch, ready=True, get_fails=True)
     with pytest.raises(RuntimeError, match="stopped answering"):
         tv.set_art_mode(True)
-    assert tv.power_presses == 0
-
-
-def test_set_art_mode_reconnects_when_tv_drops_off_after_power_key(
-    tmp_path, monkeypatch
-):
-    # After the press the TV is briefly unreachable, as seen on a real Frame.
-    tv, art = tv_with_fake_art(tmp_path, monkeypatch, ready=False, mode="off")
-    original_open = art.open
-
-    def open_then_unreachable(ready_wait, wait_if_absent=None):
-        original_open(ready_wait, wait_if_absent)
-        if tv.power_presses and art.opens == 2:
-            raise ConnectionResetError("connection dropped")
-
-    art.open = open_then_unreachable
-    tv.set_art_mode(True)
-    assert tv.power_presses == 1
-    assert art.opens == 3
-    assert art.set_calls == ["on"]
 
 
 def test_set_art_mode_unreachable_tv_gives_friendly_error(tmp_path, monkeypatch):
     tv, art = tv_with_fake_art(tmp_path, monkeypatch, unreachable_opens=1)
     with pytest.raises(RuntimeError, match="stopped answering"):
         tv.set_art_mode(True)
-    assert tv.power_presses == 0
 
 
 def test_set_art_mode_waits_for_the_art_service_right_after_waking(tmp_path, monkeypatch):
@@ -213,58 +161,14 @@ def test_set_art_mode_reconnects_while_tv_starts_up(tmp_path, monkeypatch):
     tv, art = tv_with_fake_art(tmp_path, monkeypatch, mode="on", unreachable_opens=2)
     tv.set_art_mode(False, just_woke=True)
     assert art.opens == 3
-    assert art.set_calls == ["off"] and tv.power_presses == 0
-
-
-def test_press_waits_and_is_dropped_on_a_newer_report(tmp_path, monkeypatch):
-    tv, art = tv_with_fake_art(tmp_path, monkeypatch, ready=False, mode="off")
-    waits = []
-
-    def newer_meanwhile():
-        waits.append(1)
-        return False
-
-    tv.set_art_mode(True, may_press=newer_meanwhile)
-    assert waits == [1] and tv.power_presses == 0 and art.set_calls == []
-
-    tv.set_art_mode(True, may_press=lambda: True)
-    assert tv.power_presses == 1 and art.set_calls == ["on"]
-
-
-def test_go_to_art_delays_the_press_until_after_sleep(tmp_path, monkeypatch):
-    import threading
-
-    tv, art = tv_with_fake_art(tmp_path, monkeypatch, ready=False, mode="off")
-    monkeypatch.setattr(tv, "power_state", lambda timeout=8: "on")
-    monkeypatch.setattr(tv, "_set_art_mode_warm", lambda wanted: False)
-    monkeypatch.setattr(tv_mod, "PRESS_AFTER_SLEEP", 0.2)
-    newer = threading.Event()
-    start = tv_mod.time.monotonic()
-    tv.go_to_art(newer)
-    assert tv_mod.time.monotonic() - start >= 0.2 and tv.power_presses == 1
-
-    newer.set()  # the Apple TV woke during the wait
-    tv.power_presses = 0
-    art.ready = False
-    tv.go_to_art(newer)
-    assert tv.power_presses == 0
-
-
-def test_cli_art_on_presses_at_once(tmp_path, monkeypatch):
-    tv, art = tv_with_fake_art(tmp_path, monkeypatch, ready=False, mode="off")
-    monkeypatch.setattr(tv, "power_state", lambda timeout=8: "on")
-    monkeypatch.setattr(tv, "_set_art_mode_warm", lambda wanted: False)
-    monkeypatch.setattr(tv_mod, "PRESS_AFTER_SLEEP", 60)
-    tv.go_to_art()
-    assert tv.power_presses == 1
+    assert art.set_calls == ["off"]
 
 
 def test_go_to_art_passes_wake_state(tmp_path, monkeypatch):
     tv = make_tv(tmp_path)
     seen = []
     monkeypatch.setattr(tv, "power_state", lambda timeout=8: "on")
-    monkeypatch.setattr(tv, "set_art_mode",
-                        lambda on, just_woke, may_press=None: seen.append((on, just_woke)))
+    monkeypatch.setattr(tv, "set_art_mode", lambda on, just_woke: seen.append((on, just_woke)))
     tv.go_to_art()
     tv._on_since = tv_mod.time.monotonic()  # the keeper just saw the TV turn on
     tv.go_to_art()
@@ -274,24 +178,11 @@ def test_go_to_art_passes_wake_state(tmp_path, monkeypatch):
 # --- host detection ---------------------------------------------------------
 
 
-def test_leaving_art_mode_with_service_stopped_does_not_press_power(
-    tmp_path, monkeypatch
-):
-    # Pressing power here would switch the TV *to* Art Mode and, over
-    # HDMI-CEC, put the Apple TV that just woke back to sleep.
+def test_leaving_art_mode_with_service_stopped_does_nothing(tmp_path, monkeypatch):
     tv, art = tv_with_fake_art(tmp_path, monkeypatch, ready=False, mode="on")
     tv.set_art_mode(False)
-    assert tv.power_presses == 0
     assert art.set_calls == []
     assert art.closed
-
-
-def test_leaving_art_mode_right_after_waking_does_not_press_power(
-    tmp_path, monkeypatch
-):
-    tv, art = tv_with_fake_art(tmp_path, monkeypatch, ready=False)
-    tv.set_art_mode(False, just_woke=True)
-    assert tv.power_presses == 0
 
 
 def test_error_reply_from_tv_gives_friendly_error(tmp_path, monkeypatch):

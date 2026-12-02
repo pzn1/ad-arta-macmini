@@ -15,7 +15,7 @@ class FakeTV:
     def __init__(self):
         self.calls = []
 
-    def go_to_art(self, interrupted=None):
+    def go_to_art(self):
         self.calls.append("art")
 
     def go_to_tv(self, wake=True):
@@ -67,7 +67,7 @@ def test_repeated_reports_do_nothing():
 
 def test_tv_errors_are_logged_not_raised():
     class BrokenTV(FakeTV):
-        def go_to_art(self, interrupted=None):
+        def go_to_art(self):
             raise OSError("TV unreachable")
 
     async def scenario():
@@ -99,7 +99,7 @@ def test_actions_never_overlap_and_latest_state_wins():
             with self.lock:
                 self.running -= 1
 
-        def go_to_art(self, interrupted=None):
+        def go_to_art(self):
             self._do("art")
 
         def go_to_tv(self, wake=True):
@@ -143,24 +143,3 @@ def test_failed_action_is_retried_once():
 
     assert run(scenario(1)) == ["tv", "tv"]  # second try works
     assert run(scenario(9)) == ["tv", "tv"]  # gives up after one retry
-
-def test_newer_report_interrupts_the_running_art_action():
-    import threading
-
-    class SlowArtTV(FakeTV):
-        def go_to_art(self, interrupted=None):
-            self.calls.append("art")
-            self.interrupted_in_time = interrupted.wait(5)
-
-    async def scenario():
-        tv = SlowArtTV()
-        b = Bridge(tv)
-        b.appletv_power_changed(True)
-        b.appletv_power_changed(False)
-        await asyncio.sleep(0.05)
-        b.appletv_power_changed(True)
-        await b.wait_idle()
-        return tv
-
-    tv = run(scenario())
-    assert tv.interrupted_in_time and tv.calls == ["art", "tv"]

@@ -109,10 +109,13 @@ Choices, from measurements (Nov 2026):
   starts during the Frame's transition. The remaining ~5 s of black (or a
   short "No signal") is the Apple TV waking up.
 - **Fallbacks.** TV off or in standby: Wake-on-LAN at once on wake; on sleep
-  it is left off. A failed action is retried once. Art service stopped (the
-  Frame does this after a while on HDMI): a short power key press restarts it,
-  30 s after the Apple TV sleeps (an earlier press woke it again over CEC, and
-  the next wake often hung); waking it during those 30 s cancels the press.
+  it is left off. A failed action is retried once.
+- **No power key press.** The Frame stops its art service after a while on
+  HDMI, and only a power key press restarts it. That press woke the Apple TV
+  over HDMI-CEC (even 30 s after its sleep), and the wakes that followed a
+  press were the ones that hung (Nov-Dec 2026). So then the Apple TV's sleep
+  leaves the Frame on HDMI; it turns itself off, and the next wake uses
+  Wake-on-LAN.
 
 ## Troubleshooting
 
@@ -123,7 +126,8 @@ Choices, from measurements (Nov 2026):
   Notification: First Time Only, delete the "Smart Device" entries, delete
   `tv-token.txt` and run `pair-tv` again.
 - **"Art Mode service isn't running":** the Frame stops its art service after
-  a while on HDMI; ad-arta wakes it with a short power key press.
+  a while on HDMI, and ad-arta then leaves it alone (see "No power key
+  press"). A short press of the TV remote's power button starts it again.
 - **Art Mode turns off after a few minutes at night:** the Frame's own Sleep
   After / motion sensor setting.
 
