@@ -2,10 +2,8 @@
 
 Fast path: one art and one remote websocket are kept open (opening one costs
 ~1.3-1.5 s of TLS), so an action takes ~0.1 s plus the TV's own transition.
-Fallback on any problem: fresh connections, and Wake-on-LAN if the TV is off.
-If the Frame has stopped its art service, the TV is left as it is: the power
-key press that restarts the service also woke the Apple TV over HDMI-CEC, and
-the wakes after a press were the ones that hung (Nov-Dec 2026).
+Fallback on any problem: fresh connections, Wake-on-LAN if the TV is off, and
+a power key press if the Frame has stopped its art service.
 """
 
 from __future__ import annotations
@@ -29,10 +27,14 @@ CLIENT_NAME = "ad-arta"
 # The TV uses a self-signed certificate; that is expected, so don't warn.
 urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
 
-# Art service on the channel but not ready yet: how long to wait for it.
-# When it is missing altogether (the Frame stops it after a while on HDMI),
-# there is no wait.
-ART_READY_WAIT = 8.0
+# Art service stopped (the Frame does that after a while on HDMI): how long
+# to wait for it before pressing the power key, and after pressing it (it
+# rejoined ~7 s after a press). The wait before pressing only applies while
+# the service is on the channel but not ready; when it is missing altogether
+# the key is pressed at once.
+READY_WAIT_BEFORE_WAKE = 8.0
+WAKE_WAIT = 20.0
+REMOTE_WAKE_TIMEOUT = 20.0
 WOL_TIMEOUT = 60.0            # keep sending Wake-on-LAN this long (one start took >30 s)
 
 # Kept-open connections.
@@ -58,7 +60,11 @@ JUST_ON = 20.0
 
 NOT_RUNNING = (
     "The TV's Art Mode service isn't running right now (the TV stops it after "
-    "a while on HDMI). A short press of the TV remote's power button starts it."
+    "a while). art-on and art-off start it again by pressing the power key."
+)
+DID_NOT_START = (
+    "The TV's Art Mode service didn't start, even after pressing the power "
+    "key. Restarting the TV (unplug it for a minute) usually fixes this."
 )
 NO_ART_ANSWER = (
     "The TV's Art Mode service stopped answering. Try again; if it keeps "
@@ -218,7 +224,7 @@ class FrameTV:
             art.close()
             raise
         if not art.ready:
-            # Art service stopped: the fresh path handles it.
+            # Art service stopped: the fresh path presses power when needed.
             art.close()
             raise RuntimeError("art service not running")
         return art
@@ -251,7 +257,7 @@ class FrameTV:
                 warm.drop(f"{type(err).__name__}: {err}")
                 return False
 
-    def _send_key_warm(self, key: str) -> bool:
+    def _send_key_warm(self, key: str, **send_args) -> bool:
         """Send a key on the warm connection. False: use a fresh one."""
         warm = self._warm_remote
         with warm.lock:
@@ -260,7 +266,7 @@ class FrameTV:
             try:
                 if not drain(warm.client.connection):
                     raise exceptions.ConnectionFailure("closed by TV")
-                warm.client.send_key(key)
+                warm.client.send_key(key, **send_args)
                 return True
             except Exception as err:  # noqa: BLE001 - any problem: fresh
                 warm.drop(f"{type(err).__name__}: {err}")
@@ -283,13 +289,13 @@ class FrameTV:
 
     # --- fresh connections -----------------------------------------------------
 
-    def _remote(self, timeout: float = 8) -> SamsungTVWS:
+    def _remote(self, timeout: float = 8, key_press_delay: float = KEY_PRESS_DELAY) -> SamsungTVWS:
         return SamsungTVWS(
             self.cfg.host,
             port=8002,
             token_file=self.cfg.token_file,
             timeout=timeout,
-            key_press_delay=KEY_PRESS_DELAY,
+            key_press_delay=key_press_delay,
             name=CLIENT_NAME,
         )
 
@@ -341,10 +347,24 @@ class FrameTV:
                 return True  # set_art_mode(just_woke=True) waits for the art service
         raise RuntimeError("TV did not wake up")
 
+    def _press_power(self) -> None:
+        # On The Frame a short power press switches between TV and Art Mode
+        # (it does not turn the TV off) and restarts a stopped art service.
+        # While the art service is stopped the remote channel can take 10 s+
+        # to answer, so give a fresh one longer than the usual 8 s. Keep the
+        # library's 1 s pause after the key on this rare path.
+        if self._send_key_warm("KEY_POWER", key_press_delay=1):
+            return
+        remote = self._remote(timeout=REMOTE_WAKE_TIMEOUT, key_press_delay=1)
+        try:
+            remote.send_key("KEY_POWER")
+        finally:
+            remote.close()
+
     def _open_art_when_ready(self, seconds: float) -> FrameArt | None:
         """Keep connecting to the art channel until the service is there.
 
-        Right after turning on the TV may drop connections and be briefly
+        After a power key press the TV may drop connections and be briefly
         unreachable, so reconnect instead of waiting on one connection.
         """
         deadline = time.monotonic() + seconds
@@ -354,7 +374,7 @@ class FrameTV:
                 return None
             art = self._art()
             try:
-                art.open(ready_wait=min(remaining, ART_READY_WAIT))
+                art.open(ready_wait=min(remaining, READY_WAIT_BEFORE_WAKE))
                 if art.ready:
                     return art
             except _NETWORK_ERRORS as err:
@@ -363,11 +383,7 @@ class FrameTV:
             art.close()
 
     def set_art_mode(self, on: bool, just_woke: bool = False) -> None:
-        """Set Art Mode over a fresh connection.
-
-        With the art service stopped nothing is done: Art Mode is off then,
-        and turning it on would need a power key press (see the module doc).
-        """
+        """Set Art Mode over a fresh connection, waking the art service if needed."""
         wanted = "on" if on else "off"
         art = None
         try:
@@ -377,13 +393,27 @@ class FrameTV:
                 art = self._open_art_when_ready(READY_WAIT)
             if art is None:
                 art = self._art()
-                # Missing altogether means the TV stopped it: don't wait.
+                # Missing altogether means the TV stopped it: press at once.
                 # (After waking, the wait above already gave it its time.)
-                art.open(ready_wait=0 if just_woke else ART_READY_WAIT, wait_if_absent=0)
-            if not art.ready:
-                # Art Mode needs the art service, so Art Mode is off.
-                log.info("Art Mode service isn't running, leaving the TV as it is")
+                art.open(ready_wait=0 if just_woke else READY_WAIT_BEFORE_WAKE, wait_if_absent=0)
+            if not art.ready and not on:
+                # Art Mode needs the art service, so with the service stopped
+                # the TV isn't showing art. Pressing power here would switch
+                # it *to* Art Mode, and the TV would then put the Apple TV to
+                # sleep over HDMI-CEC.
+                log.info("Art Mode service isn't running, so Art Mode is already off")
                 return
+            if not art.ready:
+                # The power press may flip Art Mode the wrong way; the state is
+                # read and set explicitly below, so it ends up right either way.
+                # It sometimes wakes the Apple TV over HDMI-CEC; see README
+                # ("Fallbacks") for why it is kept anyway.
+                log.info("Art Mode service isn't running, pressing power to wake it")
+                art.close()
+                self._press_power()
+                art = self._open_art_when_ready(WAKE_WAIT)
+                if art is None:
+                    raise RuntimeError(DID_NOT_START)
             self._apply(art, art.get_artmode(), wanted)
         except _NETWORK_ERRORS as err:
             raise RuntimeError(NO_ART_ANSWER) from err

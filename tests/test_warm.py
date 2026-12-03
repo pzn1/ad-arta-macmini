@@ -322,6 +322,17 @@ def test_go_to_tv_waits_for_art_service_after_tv_turned_on(tmp_path, monkeypatch
     assert fresh == [False, True]
 
 
+def test_power_key_uses_warm_remote(tmp_path, monkeypatch):
+    tv = make_tv(tmp_path)
+    sent = []
+    remote = FakeRemote()
+    remote.send_key = lambda key, key_press_delay=None: sent.append((key, key_press_delay))
+    tv._warm_remote.client = remote
+    monkeypatch.setattr(tv, "_remote", no_fresh)
+    tv._press_power()
+    assert sent == [("KEY_POWER", 1)]
+
+
 def test_warm_keeps_a_connection_installed_while_opening():
     other, opened = FakeClient(), []
 
