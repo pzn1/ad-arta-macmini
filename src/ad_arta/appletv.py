@@ -17,12 +17,10 @@ from .config import AppleTVConfig
 log = logging.getLogger(__name__)
 
 
-# Companion usually confirms a real wake 4-15 s after MRP, but after a long
-# sleep it took 32 s and once 111 s. If it hasn't within this many seconds,
-# the MRP "On" is taken as false: go back to Art Mode. Keep this generous:
-# no false MRP "On" has been seen, and undoing a real wake is costly, because
-# the Frame entering Art Mode puts the waking Apple TV to sleep over HDMI-CEC.
-CONFIRM_WITHIN = 300.0
+# Companion reports sleep at once, but can go silent (seen Dec 2026). MRP "Off"
+# for this many seconds then counts as sleep. While awake, MRP sometimes drops
+# to "Off" for up to 1.4 s; three sleeps Companion missed lasted 8-18 s.
+MRP_OFF_AFTER = 3.0
 
 # A connection that lasted this long had worked: when it drops, reconnect at
 # once instead of after the backoff.
@@ -36,55 +34,47 @@ def _ago(since: float | None) -> str:
     return f"{s / 60:.0f} min" if s >= 120 else f"{s:.1f} s"
 
 
-class _EarlyWake(PowerListener):
-    """Act on MRP's wake report, ~9 s before Companion's.
+class _MRPSignal(PowerListener):
+    """Act on MRP's wake report at once, and on its sleep report as a backup.
 
     pyatv only relays Companion power changes to the user listener, and
-    Companion reports a wake 4-15 s after MRP. So MRP "On" is acted on at
-    once. As a safety net against a false MRP "On", the wake is undone if
-    Companion reports nothing at all within CONFIRM_WITHIN seconds. Any
-    Companion report (On or Off) or a lost connection ends the check, and
-    each new wake starts a fresh one. MRP "Off" is ignored (MRP flaps
-    On/Off/On at wake; Companion reports sleep at once).
+    Companion reports a wake 4-15 s after MRP. Sleep is Companion's to report:
+    MRP "Off" only counts once it has lasted MRP_OFF_AFTER seconds without a
+    word from Companion (MRP flaps On/Off/On, at wake and now and then later).
     """
 
     def __init__(self, watcher: "AppleTVWatcher") -> None:
         self._watcher = watcher
-        self._task: asyncio.Task | None = None
-        self._woke_at: float | None = None
+        self._sleep_check: asyncio.Task | None = None
+        self.woke_at: float | None = None  # a wake Companion hasn't reported yet
 
     def powerstate_update(self, old_state: PowerState, new_state: PowerState) -> None:
         w = self._watcher
         was_on = w.bridge.appletv_on
         detail = w.wake_context() if new_state == PowerState.On and was_on is False else ""
         log.info("Apple TV MRP: %s -> %s%s", old_state.name, new_state.name, detail)
-        if new_state != PowerState.On or was_on is True:
-            return
-        w._report(PowerState.On)
-        self.cancel()
-        if was_on is False:  # None: the bridge only recorded it, nothing to undo
-            self._woke_at = time.monotonic()
-            self._task = asyncio.ensure_future(self._undo_if_unconfirmed())
+        self._cancel_sleep_check()
+        if new_state == PowerState.On and was_on is not True:
+            w._report(PowerState.On)
+            self.woke_at = time.monotonic() if was_on is False else None
+        elif new_state == PowerState.Off and was_on is True:
+            self._sleep_check = asyncio.ensure_future(self._sleep_if_still_off())
 
-    def pending_since(self) -> float | None:
-        """When the wake still waiting for Companion was seen, else None."""
-        if self._task is not None and not self._task.done():
-            return self._woke_at
-        return None
+    def settle(self) -> None:
+        """Companion spoke, or the connection is gone: nothing is pending now."""
+        self._cancel_sleep_check()
+        self.woke_at = None
 
-    def cancel(self) -> None:
-        """Drop the pending wake check: Companion spoke, or the connection is gone."""
-        if self._task is not None and not self._task.done():
-            self._task.cancel()
-        self._task = None
+    def _cancel_sleep_check(self) -> None:
+        if self._sleep_check is not None:
+            self._sleep_check.cancel()
+            self._sleep_check = None
 
-    async def _undo_if_unconfirmed(self) -> None:
-        await asyncio.sleep(CONFIRM_WITHIN)
-        w = self._watcher
-        if w.bridge.appletv_on is not True:
-            return
-        log.warning("Apple TV wake wasn't confirmed within %.0fs, back to Art Mode", CONFIRM_WITHIN)
-        w._report(PowerState.Off)
+    async def _sleep_if_still_off(self) -> None:
+        await asyncio.sleep(MRP_OFF_AFTER)
+        log.warning("MRP Off for %.0f s without a Companion report, taking it as sleep", MRP_OFF_AFTER)
+        self.woke_at = None
+        self._watcher._report(PowerState.Off)
 
 
 class AppleTVWatcher(PowerListener, DeviceListener):
@@ -92,7 +82,7 @@ class AppleTVWatcher(PowerListener, DeviceListener):
         self.cfg = cfg
         self.bridge = bridge
         self._disconnected = asyncio.Event()
-        self._early_wake: _EarlyWake | None = None
+        self._mrp: _MRPSignal | None = None
         self._connected_at: float | None = None
         self._off_since: float | None = None  # last time the bridge saw it sleep
 
@@ -102,11 +92,11 @@ class AppleTVWatcher(PowerListener, DeviceListener):
     # pyatv callbacks
     def powerstate_update(self, old_state: PowerState, new_state: PowerState) -> None:
         # pyatv's facade only relays the main power instance: Companion.
-        pending = self._early_wake.pending_since() if self._early_wake is not None else None
+        pending = self._mrp.woke_at if self._mrp is not None else None
         log.info("Apple TV Companion: %s -> %s%s", old_state.name, new_state.name,
                  f" ({_ago(pending)} after MRP)" if pending is not None else "")
-        if self._early_wake is not None:
-            self._early_wake.cancel()
+        if self._mrp is not None:
+            self._mrp.settle()
         self._report(new_state)
 
     def connection_lost(self, exception: Exception) -> None:
@@ -148,8 +138,8 @@ class AppleTVWatcher(PowerListener, DeviceListener):
                     raise RuntimeError("Apple TV not found on the network")
                 atv = await pyatv.connect(conf, loop, storage=storage)
                 if atv.power.get(Protocol.Companion) is None:
-                    # Without Companion nothing reports sleep or confirms a
-                    # wake (pyatv would relay MRP instead): try again.
+                    # Without Companion pyatv would relay MRP instead, flaps
+                    # included: try again.
                     raise RuntimeError("connected without Companion")
                 log.info("Connected to %s", conf.name)
                 backoff = 5
@@ -161,8 +151,8 @@ class AppleTVWatcher(PowerListener, DeviceListener):
                 mrp_power = atv.power.get(Protocol.MRP)
                 if mrp_power is not None:
                     # pyatv keeps listeners as weak refs, so keep it on self
-                    self._early_wake = _EarlyWake(self)
-                    mrp_power.listener = self._early_wake
+                    self._mrp = _MRPSignal(self)
+                    mrp_power.listener = self._mrp
                 self._report(atv.power.power_state)
                 await self._disconnected.wait()
                 was_stable = loop.time() - connected >= STABLE_AFTER
@@ -171,11 +161,10 @@ class AppleTVWatcher(PowerListener, DeviceListener):
             except Exception as exc:
                 log.warning("Apple TV connection problem: %s", exc)
             finally:
-                # Disconnected, nothing can confirm a wake now. The first
-                # report after reconnecting settles the state instead.
-                if self._early_wake is not None:
-                    self._early_wake.cancel()
-                    self._early_wake = None
+                # The first report after reconnecting settles the state.
+                if self._mrp is not None:
+                    self._mrp.settle()
+                    self._mrp = None
                 if atv is not None:
                     atv.close()
             if was_stable:

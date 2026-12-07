@@ -5,7 +5,7 @@ import pytest
 from pyatv.const import PowerState
 
 from ad_arta import appletv
-from ad_arta.appletv import _EarlyWake
+from ad_arta.appletv import _MRPSignal
 
 ON, OFF = PowerState.On, PowerState.Off
 
@@ -26,85 +26,70 @@ class FakeWatcher:
 
 
 @pytest.fixture(autouse=True)
-def short_confirm(monkeypatch):
-    monkeypatch.setattr(appletv, "CONFIRM_WITHIN", 0.05)
+def short_wait(monkeypatch):
+    monkeypatch.setattr(appletv, "MRP_OFF_AFTER", 0.05)
 
 
 def test_mrp_on_is_acted_on_immediately():
+    w = FakeWatcher()
+    _MRPSignal(w).powerstate_update(OFF, ON)
+    assert w.reports == [ON]
+
+
+def test_wake_without_companion_is_kept():
     async def run():
         w = FakeWatcher()
-        ew = _EarlyWake(w)
-        ew.powerstate_update(OFF, ON)
-        assert w.reports == [ON]  # before any await
-        ew.cancel()
-
-    asyncio.run(run())
-
-
-def test_wake_confirmed_by_companion_is_kept():
-    async def run():
-        w = FakeWatcher()
-        ew = _EarlyWake(w)
-        ew.powerstate_update(OFF, ON)
-        await asyncio.sleep(0.01)
-        ew.cancel()
+        _MRPSignal(w).powerstate_update(OFF, ON)
         await asyncio.sleep(0.1)
         return w.reports
 
     assert asyncio.run(run()) == [ON]
 
 
-def test_unconfirmed_wake_is_undone():
+def test_short_mrp_off_is_ignored():
     async def run():
         w = FakeWatcher()
-        _EarlyWake(w).powerstate_update(OFF, ON)
-        await asyncio.sleep(0.1)
-        return w.reports
-
-    assert asyncio.run(run()) == [ON, OFF]
-
-
-def test_old_check_does_not_undo_a_later_wake():
-    """Wake, confirm, sleep, wake again: only the new wake's own check counts."""
-
-    async def run():
-        w = FakeWatcher()
-        ew = _EarlyWake(w)
-        ew.powerstate_update(OFF, ON)        # wake 1
+        mrp = _MRPSignal(w)
+        mrp.powerstate_update(OFF, ON)
+        mrp.powerstate_update(ON, OFF)
         await asyncio.sleep(0.01)
-        ew.cancel()            # confirmed
-        ew.cancel()           # sleep (watcher reports Off)
-        w._report(OFF)
-        await asyncio.sleep(0.03)
-        ew.powerstate_update(OFF, ON)        # wake 2, near wake 1's old deadline
-        await asyncio.sleep(0.03)            # past wake 1's deadline
-        assert w.reports == [ON, OFF, ON]
-        ew.cancel()            # wake 2 confirmed
-        await asyncio.sleep(0.1)
-        return w.reports
-
-    assert asyncio.run(run()) == [ON, OFF, ON]
-
-
-def test_wake_flap_reports_once():
-    async def run():
-        w = FakeWatcher()
-        ew = _EarlyWake(w)
-        ew.powerstate_update(OFF, ON)
-        ew.powerstate_update(ON, OFF)
-        ew.powerstate_update(OFF, ON)
-        ew.cancel()
+        mrp.powerstate_update(OFF, ON)
         await asyncio.sleep(0.1)
         return w.reports
 
     assert asyncio.run(run()) == [ON]
 
 
-def test_mrp_off_is_ignored():
-    w = FakeWatcher(on=True)
-    ew = _EarlyWake(w)
-    ew.powerstate_update(ON, OFF)
-    assert w.reports == [] and ew._task is None
+def test_lasting_mrp_off_is_sleep_when_companion_is_silent():
+    async def run():
+        w = FakeWatcher()
+        mrp = _MRPSignal(w)
+        for _ in range(2):
+            mrp.powerstate_update(OFF, ON)
+            mrp.powerstate_update(ON, OFF)
+            await asyncio.sleep(0.1)
+        return w.reports
+
+    assert asyncio.run(run()) == [ON, OFF, ON, OFF]
+
+
+def test_companion_report_ends_the_sleep_check():
+    async def run():
+        w = FakeWatcher(on=True)
+        mrp = _MRPSignal(w)
+        mrp.powerstate_update(ON, OFF)
+        mrp.settle()
+        await asyncio.sleep(0.1)
+        return w.reports
+
+    assert asyncio.run(run()) == []
+
+
+def test_mrp_off_after_companion_off_does_nothing():
+    w = FakeWatcher(on=False)
+    mrp = _MRPSignal(w)
+    mrp.powerstate_update(ON, OFF)
+    assert w.reports == [] and mrp._sleep_check is None
 
 
 # --- AppleTVWatcher.run_forever against a fake pyatv ------------------------
@@ -168,18 +153,20 @@ async def start_watcher(monkeypatch, atv):
     return watcher, task
 
 
-def test_lost_connection_ends_the_wake_check(monkeypatch):
+def test_lost_connection_ends_the_sleep_check(monkeypatch):
     async def run():
         atv = FakeATV([Protocol.Companion, Protocol.MRP])
         watcher, task = await start_watcher(monkeypatch, atv)
-        atv.power.get(Protocol.MRP).listener.powerstate_update(OFF, ON)  # wake
+        mrp = atv.power.get(Protocol.MRP).listener
+        mrp.powerstate_update(OFF, ON)
+        mrp.powerstate_update(ON, OFF)
         watcher.connection_lost(OSError("gone"))
-        await asyncio.sleep(0.1)  # past CONFIRM_WITHIN, still reconnecting
+        await asyncio.sleep(0.1)  # past MRP_OFF_AFTER, still reconnecting
         task.cancel()
         assert atv.closed
         return watcher.bridge.reports
 
-    assert asyncio.run(run()) == [False, True]  # the wake is not undone
+    assert asyncio.run(run()) == [False, True]
 
 
 def test_connection_without_companion_is_not_used(monkeypatch):
@@ -207,16 +194,6 @@ def test_stable_connection_reconnects_at_once(monkeypatch):
     assert asyncio.run(run(30.0)) == 1  # dropped right away: back off
 
 
-def test_wake_with_unknown_state_arms_no_check():
-    async def run():
-        w = FakeWatcher(on=None)
-        _EarlyWake(w).powerstate_update(OFF, ON)
-        await asyncio.sleep(0.1)  # past CONFIRM_WITHIN
-        return w.reports
-
-    assert asyncio.run(run()) == [ON]
-
-
 def test_signals_are_logged_with_the_companion_delay(caplog):
     caplog.set_level("INFO", logger="ad_arta.appletv")
 
@@ -224,8 +201,8 @@ def test_signals_are_logged_with_the_companion_delay(caplog):
         w = appletv.AppleTVWatcher(appletv.AppleTVConfig(), SimpleNamespace(appletv_on=False))
         w.bridge = FakeWatcher().bridge
         w._report = lambda state, confirmed=True: None
-        w._early_wake = _EarlyWake(w)
-        w._early_wake.powerstate_update(OFF, ON)
+        w._mrp = _MRPSignal(w)
+        w._mrp.powerstate_update(OFF, ON)
         await asyncio.sleep(0.01)
         w.powerstate_update(OFF, ON)
 
