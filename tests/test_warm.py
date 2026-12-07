@@ -1,9 +1,13 @@
+import json
+import logging
+from types import SimpleNamespace
+
 import pytest
 import websocket
 
 from ad_arta import tv as tv_mod
 from ad_arta.config import TVConfig
-from ad_arta.frame import drain
+from ad_arta.frame import art_mode_change, drain
 from ad_arta.tv import FrameTV, _Warm
 
 
@@ -26,6 +30,8 @@ class FakeWS:
         item = self.script.pop(0)
         if isinstance(item, Exception):
             raise item
+        if isinstance(item, (str, bytes)):
+            return websocket.ABNF.OPCODE_TEXT, SimpleNamespace(data=item)
         return item, None
 
 
@@ -40,6 +46,39 @@ def test_drain_detects_close_and_errors():
     assert drain(FakeWS([ConnectionResetError()])) is False
     assert drain(FakeWS([websocket.WebSocketConnectionClosedException()])) is False
     assert drain(None) is False
+
+
+def art_message(**payload):
+    return json.dumps({"event": "d2d_service_message", "data": json.dumps(payload)}).encode()
+
+
+def test_art_mode_change_only_for_changes():
+    assert art_mode_change(art_message(event="art_mode_changed", status="off")) == "off"
+    assert art_mode_change(art_message(event="image_selected")) is None
+    for other in (b"", b"not json", b"[]", b'{"event": "d2d_service_message", "data": null}',
+                  b'{"event": "ms.channel.ready"}'):
+        assert art_mode_change(other) is None
+
+
+def test_keeper_logs_art_mode_changes(caplog):
+    caplog.set_level(logging.INFO)
+    ws = FakeWS([websocket.ABNF.OPCODE_PING, art_message(event="art_mode_changed", status="off")])
+    w = _Warm("art", lambda: FakeClient(ws), tv_mod._log_art_mode)
+    w.keep()  # opens
+    w.keep()  # reads
+    assert "Frame reports Art Mode off" in caplog.text
+    assert w.client is not None
+
+
+@pytest.mark.parametrize("fail", [None, OSError("slow")])
+def test_opening_warm_art_survives_a_slow_state_answer(tmp_path, monkeypatch, fail):
+    tv = make_tv(tmp_path)
+    art = FakeArt(fail=fail)
+    art.ready = True
+    art.open = lambda **kw: None
+    monkeypatch.setattr(tv, "_art", lambda: art)
+    assert tv._open_warm_art() is art
+    assert not art.closed and art.connection.timeout == art.timeout
 
 
 class FakeClient:

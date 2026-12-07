@@ -74,12 +74,19 @@ NO_ART_ANSWER = (
 _NETWORK_ERRORS = (exceptions.ConnectionFailure, websocket.WebSocketException, OSError)
 
 
+def _log_art_mode(status: str) -> None:
+    # Follows our own changes too; without one just before it, something else
+    # (the remote, HDMI-CEC, the Frame itself) changed it.
+    log.info("Frame reports Art Mode %s", status)
+
+
 class _Warm:
     """One kept-open connection. Use `client` only with `lock` held."""
 
-    def __init__(self, name: str, opener) -> None:
+    def __init__(self, name: str, opener, on_art_mode=None) -> None:
         self.name = name
         self._opener = opener  # returns an opened client, or raises
+        self._on_art_mode = on_art_mode
         self.lock = threading.Lock()
         self.client = None
         self._next_try = 0.0
@@ -100,11 +107,15 @@ class _Warm:
                 pass
             self.client = None
 
+    def drain(self) -> bool:
+        """Read what's waiting; False if dead. Call with self.lock held."""
+        return drain(self.client.connection, self._on_art_mode)
+
     def keep(self) -> None:
         """Answer pings on the open connection, or open a new one."""
         with self.lock:
             if self.client is not None:
-                if not drain(self.client.connection):
+                if not self.drain():
                     self.drop("closed by TV")
                 return
         if time.monotonic() < self._next_try:
@@ -129,7 +140,7 @@ class FrameTV:
 
     def __init__(self, cfg: TVConfig) -> None:
         self.cfg = cfg
-        self._warm_art = _Warm("art", self._open_warm_art)
+        self._warm_art = _Warm("art", self._open_warm_art, _log_art_mode)
         self._warm_remote = _Warm("remote", self._open_warm_remote)
         self._warm_started = False
         self._probed_power: str | None = None
@@ -203,6 +214,8 @@ class FrameTV:
             return
         self._last_probe = now
         state = self.power_state(timeout=POWER_PROBE_TIMEOUT)
+        if state != self._probed_power:
+            log.info("Frame power: %s -> %s", self._probed_power or "unknown", state)
         if state == "standby":
             for w in warms:
                 with w.lock:
@@ -227,6 +240,15 @@ class FrameTV:
             # Art service stopped: the fresh path presses power when needed.
             art.close()
             raise RuntimeError("art service not running")
+        # Changes made while there was no connection weren't seen. Only for the
+        # log, so a slow answer doesn't matter.
+        art.connection.settimeout(WARM_REPLY_TIMEOUT)
+        try:
+            log.info("Frame connected, Art Mode %s", art.get_artmode())
+        except Exception as err:  # noqa: BLE001
+            log.info("Frame connected, Art Mode unknown (%s)", type(err).__name__)
+        if art.connection is not None:
+            art.connection.settimeout(art.timeout)
         return art
 
     def _open_warm_remote(self) -> SamsungTVWS:
@@ -246,7 +268,7 @@ class FrameTV:
             if art is None:
                 return False
             try:
-                if not drain(art.connection):
+                if not warm.drain():
                     raise exceptions.ConnectionFailure("closed by TV")
                 art.connection.settimeout(WARM_REPLY_TIMEOUT)
                 current = art.get_artmode()
@@ -264,7 +286,7 @@ class FrameTV:
             if warm.client is None:
                 return False
             try:
-                if not drain(warm.client.connection):
+                if not warm.drain():
                     raise exceptions.ConnectionFailure("closed by TV")
                 warm.client.send_key(key, **send_args)
                 return True

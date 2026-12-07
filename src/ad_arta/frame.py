@@ -7,6 +7,7 @@ properly despite pings, and confirm Art Mode changes.
 
 from __future__ import annotations
 
+import json
 import logging
 import time
 
@@ -33,9 +34,25 @@ READY_WAIT = 15.0
 KEY_PRESS_DELAY = 0.0
 
 
-def drain(ws) -> bool:
-    """Read and discard what's waiting on `ws`, answering pings.
+def art_mode_change(raw) -> str | None:
+    """Return "on"/"off" if this message says Art Mode changed, else None."""
+    try:
+        message = json.loads(raw)
+        if message.get("event") != D2D_SERVICE_MESSAGE_EVENT:
+            return None
+        data = message.get("data")
+        payload = json.loads(data) if isinstance(data, str) else data
+        if payload.get("event") == "art_mode_changed":
+            return payload.get("status")
+    except (ValueError, TypeError, AttributeError):  # not the JSON we know
+        pass
+    return None
 
+
+def drain(ws, on_art_mode=None) -> bool:
+    """Read what's waiting on `ws`, answering pings.
+
+    Messages are discarded, but Art Mode changes are passed to `on_art_mode`.
     Return False if the connection is dead.
     """
     if ws is None:
@@ -45,11 +62,15 @@ def drain(ws) -> bool:
         ws.settimeout(0.01)
         while True:
             try:
-                opcode, _ = ws.recv_data_frame(control_frame=True)
+                opcode, frame = ws.recv_data_frame(control_frame=True)
             except websocket.WebSocketTimeoutException:
                 return True
             if opcode == websocket.ABNF.OPCODE_CLOSE:
                 return False
+            if on_art_mode is not None and opcode == websocket.ABNF.OPCODE_TEXT:
+                status = art_mode_change(frame.data)
+                if status is not None:
+                    on_art_mode(status)
     except (websocket.WebSocketException, OSError):
         return False
     finally:
