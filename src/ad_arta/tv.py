@@ -46,12 +46,11 @@ WARM_REPLY_TIMEOUT = 0.5      # get_artmode on a warm connection (normally ~20 m
 WARM_CONFIRM_TIMEOUT = 3.0
 WARM_READY_WAIT = 2.0         # opening one: don't hold up the keeper for a late art service
 REOPEN_BACKOFF = (5.0, 60.0)  # first and max wait after a failed open
-# The keeper checks the TV's power (REST, ~0.1 s): every loop while a
-# connection is down, so it reopens as soon as the TV turns on (the Frame
-# turns itself off at night, and its motion sensor turns it back on seconds
-# before the remote is pressed), and every POWER_CHECK_EVERY while both are
-# open, to close them when the TV goes to standby. A Frame in standby still
-# answers on them but never carries out a change, which cost 3 s per try.
+# The keeper checks the TV's power (REST, ~0.1 s) every POWER_CHECK_EVERY, and
+# at once after a switch or a lost connection. It reopens the connections when
+# the TV turns on (the Frame turns itself off at night, and its motion sensor
+# turns it back on) and closes them when it goes to standby: a Frame in standby
+# still answers on them but never carries out a change, which cost 3 s per try.
 POWER_PROBE_TIMEOUT = 1.0
 POWER_CHECK_EVERY = 15.0
 # For this long after the keeper saw the TV turn on, its art service may
@@ -145,18 +144,22 @@ class FrameTV:
         self._warm_started = False
         self._probed_power: str | None = None
         self._last_probe = float("-inf")
+        self._open_count = 0  # warm connections open at the last keeper loop
         self._on_since = float("-inf")  # when the keeper saw the TV turn on
 
     # --- actions -----------------------------------------------------------
 
     def go_to_art(self) -> None:
-        if self._set_art_mode_warm("on"):
-            return
-        if self.power_state() != "on":
-            # Off is already dark: don't wake the TV just to show art.
-            log.info("TV is off, leaving it off")
-            return
-        self.set_art_mode(True, just_woke=self._just_turned_on())
+        try:
+            if self._set_art_mode_warm("on"):
+                return
+            if self.power_state() != "on":
+                # Off is already dark: don't wake the TV just to show art.
+                log.info("TV is off, leaving it off")
+                return
+            self.set_art_mode(True, just_woke=self._just_turned_on())
+        finally:
+            self._reopen_soon()
 
     def go_to_tv(self) -> None:
         """Leave Art Mode for the Apple TV's input, waking the TV if it is off.
@@ -177,10 +180,24 @@ class FrameTV:
                     sender = self._start_key_sender()
                 self.set_art_mode(False, just_woke=woke or self._just_turned_on())
         finally:
+            self._reopen_soon()
             if sender is not None:
                 sender.join()
 
+    def _reopen_soon(self) -> None:
+        """After a switch: check power at once, and reopen without backoff.
+
+        The switch may have started the art service the keeper was waiting for.
+        """
+        self._last_probe = float("-inf")
+        for w in (self._warm_art, self._warm_remote):
+            if w.client is None:
+                w.retry_now()
+
     def _just_turned_on(self) -> bool:
+        """For a TV that is on now."""
+        if self._probed_power in ("standby", "off"):
+            return True  # since the keeper's last check
         return time.monotonic() - self._on_since < JUST_ON
 
     # --- warm connections ----------------------------------------------------
@@ -207,10 +224,13 @@ class FrameTV:
         threading.Thread(target=loop, name="tv-warm", daemon=True).start()
 
     def _watch_power(self) -> None:
-        """Reopen warm connections as soon as the TV turns on; close them in standby."""
+        """Reopen warm connections when the TV turns on; close them in standby."""
         warms = (self._warm_art, self._warm_remote)
         now = time.monotonic()
-        if all(w.client is not None for w in warms) and now - self._last_probe < POWER_CHECK_EVERY:
+        open_count = sum(w.client is not None for w in warms)
+        lost_one = open_count < self._open_count
+        self._open_count = open_count
+        if not lost_one and now - self._last_probe < POWER_CHECK_EVERY:
             return
         self._last_probe = now
         state = self.power_state(timeout=POWER_PROBE_TIMEOUT)

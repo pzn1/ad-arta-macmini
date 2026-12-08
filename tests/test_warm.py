@@ -254,6 +254,7 @@ def test_tv_back_on_skips_the_reopen_backoff(tmp_path, monkeypatch):
         w._backoff = 60.0
     states = iter(["off", "off", "standby", "on", "on"])
     monkeypatch.setattr(tv, "power_state", lambda timeout=8: next(states))
+    monkeypatch.setattr(tv_mod, "POWER_CHECK_EVERY", 0)
     tv._watch_power()  # off
     tv._watch_power()  # still off
     assert tv._warm_art._next_try == float("inf")
@@ -267,20 +268,49 @@ def test_tv_back_on_skips_the_reopen_backoff(tmp_path, monkeypatch):
     assert tv._warm_art._next_try == 99.0
 
 
-def test_power_checked_only_now_and_then_while_both_connections_open(tmp_path, monkeypatch):
+@pytest.mark.parametrize("state", ["on", "off"])
+def test_power_checked_only_now_and_then(tmp_path, monkeypatch, state):
     now = [100.0]
     monkeypatch.setattr(tv_mod.time, "monotonic", lambda: now[0])
     tv = make_tv(tmp_path)
-    tv._warm_art.client, tv._warm_remote.client = FakeArt("on"), FakeRemote()
+    if state == "on":
+        tv._warm_art.client, tv._warm_remote.client = FakeArt("on"), FakeRemote()
     probes = []
-    monkeypatch.setattr(tv, "power_state", lambda timeout=8: probes.append(now[0]) or "on")
+    monkeypatch.setattr(tv, "power_state", lambda timeout=8: probes.append(now[0]) or state)
     tv._watch_power()
     now[0] += 2
     tv._watch_power()  # too soon: no probe
     now[0] += tv_mod.POWER_CHECK_EVERY
     tv._watch_power()
     assert probes == [100.0, 102.0 + tv_mod.POWER_CHECK_EVERY]
-    assert tv._warm_art.client is not None
+
+
+def test_power_checked_at_once_after_a_lost_connection_or_a_switch(tmp_path, monkeypatch):
+    tv = make_tv(tmp_path, input_key="")
+    tv._warm_art.client, tv._warm_remote.client = FakeArt("off"), FakeRemote()
+    probes = []
+    monkeypatch.setattr(tv, "power_state", lambda timeout=8: probes.append(1) or "on")
+    tv._watch_power()
+    tv._warm_remote.client = None  # lost
+    tv._watch_power()
+    tv._watch_power()  # not again for the same loss
+    assert len(probes) == 2
+    tv.go_to_tv()
+    tv._watch_power()
+    tv.go_to_art()
+    tv._watch_power()
+    assert len(probes) == 4
+
+
+def test_switch_skips_the_reopen_backoff(tmp_path, monkeypatch):
+    # The art service was stopped (deep in backoff) until the switch started it.
+    tv = make_tv(tmp_path, input_key="")
+    monkeypatch.setattr(tv, "power_state", lambda timeout=8: "on")
+    monkeypatch.setattr(tv, "set_art_mode", lambda on, just_woke=False: None)
+    for switch in (tv.go_to_art, tv.go_to_tv):
+        tv._warm_art._next_try = float("inf")
+        switch()
+        assert tv._warm_art._next_try == 0.0
 
 
 def test_connections_closed_and_kept_closed_while_tv_in_standby(tmp_path, monkeypatch):
@@ -353,12 +383,14 @@ def test_go_to_tv_waits_for_art_service_after_tv_turned_on(tmp_path, monkeypatch
     monkeypatch.setattr(tv, "power_state", lambda timeout=8: next(states))
     monkeypatch.setattr(tv, "ensure_on", lambda: False)
     monkeypatch.setattr(tv, "set_art_mode", lambda on, just_woke=False: fresh.append(just_woke))
+    monkeypatch.setattr(tv_mod, "POWER_CHECK_EVERY", 0)
     tv._watch_power()  # on at startup: not a turn-on
     tv.go_to_tv()
     tv._watch_power()  # standby
-    tv._watch_power()  # turned on (motion sensor)
+    tv.go_to_tv()  # turned on (motion sensor), not yet seen by the keeper
+    tv._watch_power()  # seen now
     tv.go_to_tv()
-    assert fresh == [False, True]
+    assert fresh == [False, True, True]
 
 
 def test_power_key_uses_warm_remote(tmp_path, monkeypatch):

@@ -99,7 +99,7 @@ Choices, from measurements (Nov 2026):
 - **Kept-open connections.** Opening a TLS websocket to the Frame takes
   ~1.4 s, so one art and one remote connection stay open; an action takes
   ~0.1 s. They are closed while the Frame is off or in standby (in standby it
-  still answers but never carries out a change), and reopen as soon as it is
+  still answers but never carries out a change), and reopen within 15 s of it being
   back on (its motion sensor often wakes it before the remote press). Any
   problem falls back to fresh connections.
 - **No fixed sleeps.** samsungtvws waits 1 s after every command by default;
