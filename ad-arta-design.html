@@ -1,0 +1,170 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ad-arta: high-level design</title>
+<style>
+  :root {
+    color-scheme: light dark;
+    --bg: #faf9f6; --card: #fff; --ink: #23221f; --soft: #66635c; --line: #dedad1;
+    --accent: #1f6f64; --tint: #e7f1ee;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #191917; --card: #22221f; --ink: #ecebe6; --soft: #a8a59c; --line: #3b3a35;
+      --accent: #74c7b8; --tint: #20332f;
+    }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--ink); font: 16px/1.55 -apple-system, "Segoe UI", system-ui, sans-serif; }
+  main { max-width: 940px; margin: 0 auto; padding: 48px 24px 72px; }
+  h1 { font-size: 2rem; line-height: 1.2; margin: 0 0 8px; }
+  h2 { font-size: 1.3rem; margin: 48px 0 8px; }
+  h3 { font-size: 1.05rem; margin: 0 0 8px; }
+  p { margin: 0 0 14px; max-width: 70ch; }
+  .lead { font-size: 1.1rem; }
+  .soft { color: var(--soft); }
+  .flow { display: grid; grid-template-columns: 1fr auto 1.5fr auto 1fr; gap: 12px; align-items: center; margin: 28px 0 12px; }
+  .box { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 16px; }
+  .box.main { border-color: var(--accent); background: var(--tint); }
+  .box b { display: block; }
+  .box span { font-size: .9rem; color: var(--soft); }
+  .box ol { margin: 8px 0 0; padding-left: 20px; font-size: .9rem; }
+  .arrow { text-align: center; font-size: .82rem; color: var(--soft); max-width: 92px; }
+  .arrow i { display: block; font-style: normal; font-size: 1.5rem; line-height: 1; color: var(--accent); }
+  .wrap { overflow-x: auto; border: 1px solid var(--line); border-radius: 10px; background: var(--card); margin: 12px 0 14px; }
+  table { border-collapse: collapse; width: 100%; min-width: 620px; font-size: .94rem; }
+  th, td { text-align: left; vertical-align: top; padding: 10px 14px; border-top: 1px solid var(--line); }
+  thead th { border-top: 0; font-size: .85rem; color: var(--soft); font-weight: 600; }
+  tbody th { font-weight: 600; width: 27%; }
+  .num { white-space: nowrap; font-weight: 600; color: var(--accent); }
+  .two { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; margin-top: 14px; }
+  .two ol { margin: 0; padding-left: 20px; }
+  li { margin-bottom: 7px; }
+  ul { padding-left: 20px; max-width: 72ch; }
+  @media (max-width: 720px) {
+    .flow, .two { grid-template-columns: 1fr; }
+    .arrow { max-width: none; }
+    .arrow i { transform: rotate(90deg); }
+  }
+</style>
+</head>
+<body>
+<main>
+
+<h1>ad-arta: high-level design</h1>
+<p class="soft">How it works as of December 8, 2026</p>
+
+<p class="lead">ad-arta runs on the Mac mini and keeps the Frame in step with the Apple TV. When the Apple TV sleeps, the Frame shows art. When it wakes, the Frame leaves Art Mode.</p>
+<p><strong>Only an Apple TV power change makes ad-arta switch the Frame.</strong> Everything it polls is there to keep connections ready.</p>
+
+<div class="flow">
+  <div class="box"><b>Apple TV</b><span>Reports when it wakes or sleeps</span></div>
+  <div class="arrow"><i>→</i>power reports, pushed</div>
+  <div class="box main"><b>ad-arta on the Mac mini</b>
+    <ol>
+      <li><strong>Watcher</strong> listens to the Apple TV</li>
+      <li><strong>Bridge</strong> decides: art or TV</li>
+      <li><strong>Frame control</strong> sends the command</li>
+    </ol>
+  </div>
+  <div class="arrow"><i>→</i>commands and power checks</div>
+  <div class="box"><b>Samsung Frame</b><span>Shows art or its HDMI input</span></div>
+</div>
+
+<h2>Triggers that switch the Frame</h2>
+<p>The Apple TV reports its power in two ways. <strong>MRP</strong> (over AirPlay) is faster at wake. <strong>Companion</strong> is slower at wake but more trustworthy, and it reports sleep at once.</p>
+<div class="wrap"><table>
+  <thead><tr><th>Trigger</th><th>When it counts</th><th>What ad-arta does</th></tr></thead>
+  <tbody>
+    <tr><th>MRP says On</th><td>At once, if the Apple TV was asleep</td><td>Art Mode off</td></tr>
+    <tr><th>Companion says On</th><td>At once, if MRP hasn't already reported it</td><td>Art Mode off. Usually it only confirms MRP, about 4.5 s later</td></tr>
+    <tr><th>Companion says Off</th><td>At once</td><td>Art Mode on</td></tr>
+    <tr><th>MRP says Off</th><td>Only after <span class="num">3 s</span> without a Companion report</td><td>Art Mode on. This is the backup for when Companion goes silent</td></tr>
+    <tr><th>Reconnected to the Apple TV</th><td>Only if its power changed while disconnected</td><td>Switches to match</td></tr>
+  </tbody>
+</table></div>
+
+<h3>What doesn't switch it</h3>
+<ul>
+  <li>The motion sensor turning the Frame on or the Frame going black. ad-arta only opens or closes its connections.</li>
+  <li>Someone changing Art Mode with the Samsung remote. ad-arta only logs it.</li>
+  <li>ad-arta starting up. The first power report is only recorded.</li>
+  <li>MRP dropping to Off for under 3 s, which happens while the Apple TV is awake.</li>
+</ul>
+<p>If the Frame coming on also wakes the Apple TV, that counts as a normal wake.</p>
+
+<h2>What happens at wake and sleep</h2>
+<div class="two">
+  <div class="box">
+    <h3>Apple TV wakes</h3>
+    <ol>
+      <li>If the connection is open, turn Art Mode off. <strong>Usually sent within 0.1 s.</strong></li>
+      <li>Otherwise, check the Frame's power. If it's off or in standby, send Wake-on-LAN until it's on, for about 60 s.</li>
+      <li>Connect again (about 1.4 s). If the Frame has just come on, wait up to 15 s for its Art Mode service.</li>
+      <li>Turn Art Mode off. If the service isn't running, Art Mode is already off.</li>
+    </ol>
+  </div>
+  <div class="box">
+    <h3>Apple TV sleeps</h3>
+    <ol>
+      <li>If the connection is open, turn Art Mode on. <strong>Usually sent within 0.1 s.</strong></li>
+      <li>Otherwise, check the Frame's power. If it's off or in standby, <strong>leave it off</strong>.</li>
+      <li>Connect again. If the Art Mode service has stopped, press the Frame's power key to restart it, then wait up to 20 s.</li>
+      <li>Turn Art Mode on if it isn't already.</li>
+    </ol>
+  </div>
+</div>
+<p class="soft" style="margin-top:14px">The HDMI input key is turned off in the current settings, so at wake the Frame returns to its last input.</p>
+
+<h2>Polling and keeping connections ready</h2>
+<p>ad-arta doesn't poll the Apple TV for power; the reports are pushed. It polls only the Frame.</p>
+<div class="wrap"><table>
+  <thead><tr><th>Activity</th><th>How often</th><th>What it does</th></tr></thead>
+  <tbody>
+    <tr><th>Frame power check</th><td class="num">Every 15 s</td><td>Asks whether the Frame is on, in standby or off. Runs day and night and never turns it on</td></tr>
+    <tr><th>Extra power check</th><td class="num">Within about 2 s</td><td>After each switch, or when a connection drops</td></tr>
+    <tr><th>Connection upkeep</th><td class="num">Every 2 s</td><td>Reads waiting messages and answers the Frame's pings. Asks the Frame nothing</td></tr>
+    <tr><th>Reopening a connection</th><td class="num">5 s, up to 60 s</td><td>Only when the Frame is on. The wait doubles after each failure and resets after a switch or turn-on</td></tr>
+  </tbody>
+</table></div>
+
+<h3>By Frame state</h3>
+<div class="wrap"><table>
+  <thead><tr><th>Frame</th><th>Connections</th><th>From ad-arta</th><th>From the Frame</th></tr></thead>
+  <tbody>
+    <tr><th>On, Art Mode service running</th><td>Two open: one for Art Mode, one for remote keys</td><td>Power check every 15 s and ping replies</td><td>About <span class="num">20 pings a minute</span></td></tr>
+    <tr><th>On, Art Mode service stopped</th><td>Remote keys only</td><td>The same, plus a reconnect try up to every 60 s</td><td>About <span class="num">10 pings a minute</span></td></tr>
+    <tr><th>Black (standby or off)</th><td>Closed</td><td>Power check every 15 s only</td><td>No pings</td></tr>
+  </tbody>
+</table></div>
+<p>The Frame pings each open connection about every 6 s to see if ad-arta is still there. It also sends an occasional message, such as when Art Mode changes or a device connects.</p>
+
+<h2>When something goes wrong</h2>
+<div class="wrap"><table>
+  <thead><tr><th>Problem</th><th>Response</th></tr></thead>
+  <tbody>
+    <tr><th>A switch fails</th><td>Try once more after 2 s</td></tr>
+    <tr><th>Open connection doesn't respond</th><td>Give up after 0.5 s on a status request or 3 s on a change, then use a new connection</td></tr>
+    <tr><th>Apple TV changes again mid-switch</th><td>Finish the current switch, then apply the latest state. Switches never overlap</td></tr>
+    <tr><th>Apple TV connection lost</th><td>Reconnect at once if it had lasted 30 s or more. Otherwise wait 5 s, doubling up to 60 s</td></tr>
+    <tr><th>ad-arta crashes or the Mac restarts</th><td>macOS starts it again automatically</td></tr>
+  </tbody>
+</table></div>
+
+<h2>Where it lives in the code</h2>
+<div class="wrap"><table>
+  <thead><tr><th>File</th><th>Job</th></tr></thead>
+  <tbody>
+    <tr><th>appletv.py</th><td>Watcher: Apple TV power reports and reconnecting</td></tr>
+    <tr><th>bridge.py</th><td>Bridge: one switch at a time, with one retry</td></tr>
+    <tr><th>tv.py</th><td>Frame control: switching, polling and fallbacks</td></tr>
+    <tr><th>frame.py</th><td>Fixes for the 2020 Frame's Art Mode connection</td></tr>
+    <tr><th>config.py, cli.py</th><td>Settings and commands</td></tr>
+  </tbody>
+</table></div>
+
+</main>
+</body>
+</html>
