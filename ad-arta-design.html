@@ -116,7 +116,7 @@
     </ol>
   </div>
 </div>
-<p class="soft" style="margin-top:14px">The HDMI input key is turned off in the current settings, so at wake the Frame returns to its last input.</p>
+<p class="soft" style="margin-top:14px">ad-arta sends no input key: at wake the Frame returns to its last input, and HDMI-CEC brings it to the Apple TV.</p>
 
 <h2>Polling and keeping connections ready</h2>
 <p>ad-arta doesn't poll the Apple TV for power; the reports are pushed. It polls only the Frame.</p>
@@ -134,12 +134,12 @@
 <div class="wrap"><table>
   <thead><tr><th>Frame</th><th>Connections</th><th>From ad-arta</th><th>From the Frame</th></tr></thead>
   <tbody>
-    <tr><th>On, Art Mode service running</th><td>Two open: one for Art Mode, one for remote keys</td><td>Power check every 15 s and ping replies</td><td>About <span class="num">20 pings a minute</span></td></tr>
-    <tr><th>On, Art Mode service stopped</th><td>Remote keys only</td><td>The same, plus a reconnect try up to every 60 s</td><td>About <span class="num">10 pings a minute</span></td></tr>
+    <tr><th>On, Art Mode service running</th><td>One open, for Art Mode</td><td>Power check every 15 s and ping replies</td><td>About <span class="num">10 pings a minute</span></td></tr>
+    <tr><th>On, Art Mode service stopped</th><td>Closed</td><td>Power check every 15 s, plus a reconnect try up to every 60 s</td><td>No pings</td></tr>
     <tr><th>Black (standby or off)</th><td>Closed</td><td>Power check every 15 s only</td><td>No pings</td></tr>
   </tbody>
 </table></div>
-<p>The Frame pings each open connection about every 6 s to see if ad-arta is still there. It also sends an occasional message, such as when Art Mode changes or a device connects.</p>
+<p>The Frame pings the open connection about every 6 s to see if ad-arta is still there. It also sends an occasional message, such as when Art Mode changes or a device connects.</p>
 
 <h2>When something goes wrong</h2>
 <div class="wrap"><table>

@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import asyncio
 import logging
-import time
 
 import pyatv
 from pyatv.const import PowerState, Protocol
@@ -27,13 +26,6 @@ MRP_OFF_AFTER = 3.0
 STABLE_AFTER = 30.0
 
 
-def _ago(since: float | None) -> str:
-    if since is None:
-        return "?"
-    s = time.monotonic() - since
-    return f"{s / 60:.0f} min" if s >= 120 else f"{s:.1f} s"
-
-
 class _MRPSignal(PowerListener):
     """Act on MRP's wake report at once, and on its sleep report as a backup.
 
@@ -46,24 +38,20 @@ class _MRPSignal(PowerListener):
     def __init__(self, watcher: "AppleTVWatcher") -> None:
         self._watcher = watcher
         self._sleep_check: asyncio.Task | None = None
-        self.woke_at: float | None = None  # a wake Companion hasn't reported yet
 
     def powerstate_update(self, old_state: PowerState, new_state: PowerState) -> None:
         w = self._watcher
         was_on = w.bridge.appletv_on
-        detail = w.wake_context() if new_state == PowerState.On and was_on is False else ""
-        log.info("Apple TV MRP: %s -> %s%s", old_state.name, new_state.name, detail)
+        log.info("Apple TV MRP: %s -> %s", old_state.name, new_state.name)
         self._cancel_sleep_check()
         if new_state == PowerState.On and was_on is not True:
             w._report(PowerState.On)
-            self.woke_at = time.monotonic() if was_on is False else None
         elif new_state == PowerState.Off and was_on is True:
             self._sleep_check = asyncio.ensure_future(self._sleep_if_still_off())
 
     def settle(self) -> None:
         """Companion spoke, or the connection is gone: nothing is pending now."""
         self._cancel_sleep_check()
-        self.woke_at = None
 
     def _cancel_sleep_check(self) -> None:
         if self._sleep_check is not None:
@@ -73,7 +61,6 @@ class _MRPSignal(PowerListener):
     async def _sleep_if_still_off(self) -> None:
         await asyncio.sleep(MRP_OFF_AFTER)
         log.warning("MRP Off for %.0f s without a Companion report, taking it as sleep", MRP_OFF_AFTER)
-        self.woke_at = None
         self._watcher._report(PowerState.Off)
 
 
@@ -83,18 +70,11 @@ class AppleTVWatcher(PowerListener, DeviceListener):
         self.bridge = bridge
         self._disconnected = asyncio.Event()
         self._mrp: _MRPSignal | None = None
-        self._connected_at: float | None = None
-        self._off_since: float | None = None  # last time the bridge saw it sleep
-
-    def wake_context(self) -> str:
-        return f" (asleep {_ago(self._off_since)}, connected {_ago(self._connected_at)})"
 
     # pyatv callbacks
     def powerstate_update(self, old_state: PowerState, new_state: PowerState) -> None:
         # pyatv's facade only relays the main power instance: Companion.
-        pending = self._mrp.woke_at if self._mrp is not None else None
-        log.info("Apple TV Companion: %s -> %s%s", old_state.name, new_state.name,
-                 f" ({_ago(pending)} after MRP)" if pending is not None else "")
+        log.info("Apple TV Companion: %s -> %s", old_state.name, new_state.name)
         if self._mrp is not None:
             self._mrp.settle()
         self._report(new_state)
@@ -110,8 +90,6 @@ class AppleTVWatcher(PowerListener, DeviceListener):
         if state == PowerState.On:
             self.bridge.appletv_power_changed(True)
         elif state == PowerState.Off:
-            if self.bridge.appletv_on is not False:
-                self._off_since = time.monotonic()
             self.bridge.appletv_power_changed(False)
 
     async def _find(self, loop, storage):
@@ -144,7 +122,6 @@ class AppleTVWatcher(PowerListener, DeviceListener):
                 log.info("Connected to %s", conf.name)
                 backoff = 5
                 connected = loop.time()
-                self._connected_at = time.monotonic()
                 self._disconnected.clear()
                 atv.listener = self
                 atv.power.listener = self

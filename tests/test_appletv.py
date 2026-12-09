@@ -17,9 +17,6 @@ class FakeWatcher:
         self.bridge = SimpleNamespace(appletv_on=on)
         self.reports = []
 
-    def wake_context(self):
-        return ""
-
     def _report(self, state):
         self.reports.append(state)
         self.bridge.appletv_on = state == ON
@@ -193,20 +190,3 @@ def test_stable_connection_reconnects_at_once(monkeypatch):
     assert asyncio.run(run(0.0)) == 2   # had worked: no backoff
     assert asyncio.run(run(30.0)) == 1  # dropped right away: back off
 
-
-def test_signals_are_logged_with_the_companion_delay(caplog):
-    caplog.set_level("INFO", logger="ad_arta.appletv")
-
-    async def run():
-        w = appletv.AppleTVWatcher(appletv.AppleTVConfig(), SimpleNamespace(appletv_on=False))
-        w.bridge = FakeWatcher().bridge
-        w._report = lambda state, confirmed=True: None
-        w._mrp = _MRPSignal(w)
-        w._mrp.powerstate_update(OFF, ON)
-        await asyncio.sleep(0.01)
-        w.powerstate_update(OFF, ON)
-
-    asyncio.run(run())
-    lines = [r.getMessage() for r in caplog.records]
-    assert lines[0].startswith("Apple TV MRP: Off -> On (asleep ")
-    assert lines[1].startswith("Apple TV Companion: Off -> On (") and "after MRP" in lines[1]

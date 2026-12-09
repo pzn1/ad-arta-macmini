@@ -60,12 +60,17 @@ def test_art_mode_change_only_for_changes():
         assert art_mode_change(other) is None
 
 
-def test_keeper_logs_art_mode_changes(caplog):
+def test_keeper_logs_art_mode_changes_once(tmp_path, caplog):
     caplog.set_level(logging.INFO)
-    ws = FakeWS([websocket.ABNF.OPCODE_PING, art_message(event="art_mode_changed", status="off")])
-    w = _Warm("art", lambda: FakeClient(ws), tv_mod._log_art_mode)
+    nav = art_message(event="art_mode_changed", status="nav")
+    off = art_message(event="art_mode_changed", status="off")
+    ws = FakeWS([websocket.ABNF.OPCODE_PING, nav, nav, off])
+    tv = make_tv(tmp_path)
+    w = tv._warm_art
+    w._opener = lambda: FakeClient(ws)
     w.keep()  # opens
     w.keep()  # reads
+    assert caplog.text.count("Frame reports Art Mode nav") == 1
     assert "Frame reports Art Mode off" in caplog.text
     assert w.client is not None
 
@@ -162,24 +167,23 @@ class FakeRemote(FakeClient):
         self.keys.append(key)
 
 
-def make_tv(tmp_path, input_key="KEY_HDMI2"):
-    return FrameTV(TVConfig(host="1.2.3.4", token_file=str(tmp_path / "t"), input_key=input_key))
+def make_tv(tmp_path):
+    return FrameTV(TVConfig(host="1.2.3.4", token_file=str(tmp_path / "t")))
 
 
 def no_fresh(*a, **kw):
     raise AssertionError("fresh path used")
 
 
-def test_go_to_tv_uses_warm_connections_only(tmp_path, monkeypatch):
+def test_go_to_tv_uses_the_warm_connection_only(tmp_path, monkeypatch):
     tv = make_tv(tmp_path)
-    art, remote = FakeArt("on"), FakeRemote()
-    tv._warm_art.client, tv._warm_remote.client = art, remote
+    art = FakeArt("on")
+    tv._warm_art.client = art
     monkeypatch.setattr(tv, "set_art_mode", no_fresh)
     monkeypatch.setattr(tv, "ensure_on", no_fresh)
     monkeypatch.setattr(tv, "_remote", no_fresh)
     tv.go_to_tv()
     assert art.set_calls == ["off"]
-    assert remote.keys == ["KEY_HDMI2"]
 
 
 def test_go_to_art_already_on_does_nothing(tmp_path, monkeypatch):
@@ -192,7 +196,7 @@ def test_go_to_art_already_on_does_nothing(tmp_path, monkeypatch):
 
 
 def test_warm_failure_falls_back_to_fresh_path(tmp_path, monkeypatch):
-    tv = make_tv(tmp_path, input_key="")
+    tv = make_tv(tmp_path)
     art = FakeArt(fail=tv_mod.exceptions.ConnectionFailure("timeout"))
     tv._warm_art.client = art
     fresh = []
@@ -204,7 +208,7 @@ def test_warm_failure_falls_back_to_fresh_path(tmp_path, monkeypatch):
 
 
 def test_dead_warm_connection_is_not_used(tmp_path, monkeypatch):
-    tv = make_tv(tmp_path, input_key="")
+    tv = make_tv(tmp_path)
     art = FakeArt("off")
     art.connection.script = [websocket.ABNF.OPCODE_CLOSE]
     tv._warm_art.client = art
@@ -215,21 +219,10 @@ def test_dead_warm_connection_is_not_used(tmp_path, monkeypatch):
     assert art.set_calls == [] and fresh == [True]
 
 
-def test_warm_key_failure_falls_back_to_fresh_remote(tmp_path, monkeypatch):
-    tv = make_tv(tmp_path)
-    tv._warm_art.client = FakeArt("on")
-    bad = FakeRemote()
-    bad.send_key = lambda key: (_ for _ in ()).throw(BrokenPipeError())
-    tv._warm_remote.client = bad
-    fresh = FakeRemote()
-    monkeypatch.setattr(tv, "_remote", lambda *a, **kw: fresh)
-    tv.go_to_tv()
-    assert fresh.keys == ["KEY_HDMI2"] and fresh.closed
-    assert tv._warm_remote.client is None
 
 
 def test_no_warm_connection_uses_fresh_path(tmp_path, monkeypatch):
-    tv = make_tv(tmp_path, input_key="")
+    tv = make_tv(tmp_path)
     fresh = []
     monkeypatch.setattr(tv, "ensure_on", lambda: True)
     monkeypatch.setattr(tv, "set_art_mode", lambda on, just_woke=False: fresh.append((on, just_woke)))
@@ -237,21 +230,12 @@ def test_no_warm_connection_uses_fresh_path(tmp_path, monkeypatch):
     assert fresh == [(False, True)]
 
 
-def test_input_key_sent_before_leaving_art_mode(tmp_path):
-    tv = make_tv(tmp_path)
-    calls = []
-    art, remote = FakeArt("on"), FakeRemote()
-    art.set_artmode_confirmed = lambda wanted, timeout=None: calls.append(f"art {wanted}")
-    remote.send_key = lambda key: calls.append(key)
-    tv._warm_art.client, tv._warm_remote.client = art, remote
-    tv.go_to_tv()
-    assert calls == ["KEY_HDMI2", "art off"]
+
 
 def test_tv_back_on_skips_the_reopen_backoff(tmp_path, monkeypatch):
     tv = make_tv(tmp_path)
-    for w in (tv._warm_art, tv._warm_remote):
-        w._next_try = float("inf")  # deep in backoff
-        w._backoff = 60.0
+    tv._warm_art._next_try = float("inf")  # deep in backoff
+    tv._warm_art._backoff = 60.0
     states = iter(["off", "off", "standby", "on", "on"])
     monkeypatch.setattr(tv, "power_state", lambda timeout=8: next(states))
     monkeypatch.setattr(tv_mod, "POWER_CHECK_EVERY", 0)
@@ -261,7 +245,7 @@ def test_tv_back_on_skips_the_reopen_backoff(tmp_path, monkeypatch):
     tv._watch_power()  # standby
     assert tv._warm_art._next_try == float("inf")
     tv._watch_power()  # on: retry now
-    assert tv._warm_art._next_try == 0.0 and tv._warm_remote._next_try == 0.0
+    assert tv._warm_art._next_try == 0.0
     assert tv._warm_art._backoff == tv_mod.REOPEN_BACKOFF[0]
     tv._warm_art._next_try = 99.0  # failed again while on (e.g. art service stopped)
     tv._watch_power()  # still on: no new reset, backoff applies
@@ -274,7 +258,7 @@ def test_power_checked_only_now_and_then(tmp_path, monkeypatch, state):
     monkeypatch.setattr(tv_mod.time, "monotonic", lambda: now[0])
     tv = make_tv(tmp_path)
     if state == "on":
-        tv._warm_art.client, tv._warm_remote.client = FakeArt("on"), FakeRemote()
+        tv._warm_art.client = FakeArt("on")
     probes = []
     monkeypatch.setattr(tv, "power_state", lambda timeout=8: probes.append(now[0]) or state)
     tv._watch_power()
@@ -286,15 +270,16 @@ def test_power_checked_only_now_and_then(tmp_path, monkeypatch, state):
 
 
 def test_power_checked_at_once_after_a_lost_connection_or_a_switch(tmp_path, monkeypatch):
-    tv = make_tv(tmp_path, input_key="")
-    tv._warm_art.client, tv._warm_remote.client = FakeArt("off"), FakeRemote()
+    tv = make_tv(tmp_path)
+    tv._warm_art.client = FakeArt("off")
     probes = []
     monkeypatch.setattr(tv, "power_state", lambda timeout=8: probes.append(1) or "on")
     tv._watch_power()
-    tv._warm_remote.client = None  # lost
+    tv._warm_art.client = None  # lost
     tv._watch_power()
     tv._watch_power()  # not again for the same loss
     assert len(probes) == 2
+    tv._warm_art.client = FakeArt("off")  # reopened
     tv.go_to_tv()
     tv._watch_power()
     tv.go_to_art()
@@ -304,7 +289,7 @@ def test_power_checked_at_once_after_a_lost_connection_or_a_switch(tmp_path, mon
 
 def test_switch_skips_the_reopen_backoff(tmp_path, monkeypatch):
     # The art service was stopped (deep in backoff) until the switch started it.
-    tv = make_tv(tmp_path, input_key="")
+    tv = make_tv(tmp_path)
     monkeypatch.setattr(tv, "power_state", lambda timeout=8: "on")
     monkeypatch.setattr(tv, "set_art_mode", lambda on, just_woke=False: None)
     for switch in (tv.go_to_art, tv.go_to_tv):
@@ -313,21 +298,20 @@ def test_switch_skips_the_reopen_backoff(tmp_path, monkeypatch):
         assert tv._warm_art._next_try == 0.0
 
 
-def test_connections_closed_and_kept_closed_while_tv_in_standby(tmp_path, monkeypatch):
-    # A Frame in standby answers on open connections but never carries out a
+def test_connection_closed_and_kept_closed_while_tv_in_standby(tmp_path, monkeypatch):
+    # A Frame in standby answers on an open connection but never carries out a
     # change; a wake should go straight to Wake-on-LAN instead.
     tv = make_tv(tmp_path)
-    art, remote = FakeArt("on"), FakeRemote()
-    tv._warm_art.client, tv._warm_remote.client = art, remote
+    art = FakeArt("on")
+    tv._warm_art.client = art
     monkeypatch.setattr(tv, "power_state", lambda timeout=8: "standby")
     tv._watch_power()
-    assert tv._warm_art.client is None and tv._warm_remote.client is None
-    assert art.closed and remote.closed
+    assert tv._warm_art.client is None and art.closed
     assert tv._probed_power == "standby"  # the keeper loop opens nothing now
 
 
 def test_wake_from_standby_goes_straight_to_wake_on_lan(tmp_path, monkeypatch):
-    tv = make_tv(tmp_path, input_key="")
+    tv = make_tv(tmp_path)
     woken = []
     monkeypatch.setattr(tv, "ensure_on", lambda: woken.append(True) or True)
     monkeypatch.setattr(tv, "set_art_mode", lambda on, just_woke=False: woken.append((on, just_woke)))
@@ -335,27 +319,6 @@ def test_wake_from_standby_goes_straight_to_wake_on_lan(tmp_path, monkeypatch):
     assert woken == [True, (False, True)]
 
 
-def test_fresh_input_key_runs_alongside_leaving_art_mode(tmp_path, monkeypatch):
-    import threading
-
-    tv = make_tv(tmp_path)
-    both = threading.Barrier(2, timeout=2)  # fails unless both run at once
-    calls = []
-
-    class SlowRemote(FakeRemote):
-        def send_key(self, key):
-            both.wait()
-            calls.append(key)
-
-    def fresh_art(on, just_woke=False):
-        both.wait()
-        calls.append(f"art {on}")
-
-    monkeypatch.setattr(tv, "_remote", lambda *a, **kw: SlowRemote())
-    monkeypatch.setattr(tv, "ensure_on", lambda: False)
-    monkeypatch.setattr(tv, "set_art_mode", fresh_art)
-    tv.go_to_tv()
-    assert sorted(calls) == ["KEY_HDMI2", "art False"]
 
 
 def test_go_to_art_leaves_a_tv_that_is_off_alone(tmp_path, monkeypatch):
@@ -366,18 +329,10 @@ def test_go_to_art_leaves_a_tv_that_is_off_alone(tmp_path, monkeypatch):
     tv.go_to_art()
 
 
-def test_input_key_failing_everywhere_still_leaves_art_mode(tmp_path, monkeypatch):
-    tv = make_tv(tmp_path)
-    art, bad = FakeArt("on"), FakeRemote()
-    bad.send_key = lambda key: (_ for _ in ()).throw(BrokenPipeError())
-    tv._warm_art.client, tv._warm_remote.client = art, bad
-    monkeypatch.setattr(tv, "_remote", lambda *a, **kw: bad)
-    tv.go_to_tv()
-    assert art.set_calls == ["off"]
 
 
 def test_go_to_tv_waits_for_art_service_after_tv_turned_on(tmp_path, monkeypatch):
-    tv = make_tv(tmp_path, input_key="")
+    tv = make_tv(tmp_path)
     fresh = []
     states = iter(["on", "standby", "on"])
     monkeypatch.setattr(tv, "power_state", lambda timeout=8: next(states))
@@ -393,15 +348,13 @@ def test_go_to_tv_waits_for_art_service_after_tv_turned_on(tmp_path, monkeypatch
     assert fresh == [False, True, True]
 
 
-def test_power_key_uses_warm_remote(tmp_path, monkeypatch):
+def test_power_key_gets_a_long_timeout_and_the_key_pause(tmp_path, monkeypatch):
     tv = make_tv(tmp_path)
-    sent = []
-    remote = FakeRemote()
-    remote.send_key = lambda key, key_press_delay=None: sent.append((key, key_press_delay))
-    tv._warm_remote.client = remote
-    monkeypatch.setattr(tv, "_remote", no_fresh)
+    remote, made = FakeRemote(), []
+    monkeypatch.setattr(tv, "_remote", lambda **kw: made.append(kw) or remote)
     tv._press_power()
-    assert sent == [("KEY_POWER", 1)]
+    assert made == [{"timeout": tv_mod.REMOTE_WAKE_TIMEOUT, "key_press_delay": 1}]
+    assert remote.keys == ["KEY_POWER"] and remote.closed
 
 
 def test_warm_keeps_a_connection_installed_while_opening():
@@ -417,26 +370,10 @@ def test_warm_keeps_a_connection_installed_while_opening():
     assert w.client is other and opened[0].closed
 
 
-def test_input_key_is_sent_again_after_waking_the_tv(tmp_path, monkeypatch):
-    tv = make_tv(tmp_path)
-    remotes = []
-
-    def remote(*a, **kw):
-        r = FakeRemote()
-        if not remotes:  # the TV is still off for the first one
-            r.send_key = lambda key: (_ for _ in ()).throw(ConnectionRefusedError())
-        remotes.append(r)
-        return r
-
-    monkeypatch.setattr(tv, "_remote", remote)
-    monkeypatch.setattr(tv, "ensure_on", lambda: True)
-    monkeypatch.setattr(tv, "set_art_mode", lambda on, just_woke=False: None)
-    tv.go_to_tv()
-    assert len(remotes) == 2 and remotes[1].keys == ["KEY_HDMI2"]
 
 
 def test_warm_change_gives_up_quickly(tmp_path):
-    tv = make_tv(tmp_path, input_key="")
+    tv = make_tv(tmp_path)
     art = FakeArt("on")
     seen = []
     art.set_artmode_confirmed = lambda wanted, timeout=None: seen.append(timeout)

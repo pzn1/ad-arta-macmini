@@ -10,8 +10,8 @@ Siri Remote power button -> Apple TV sleeps -> Frame: Art Mode          (~1.3 s)
 Siri Remote any button   -> Apple TV wakes  -> Frame: Apple TV's HDMI   (~6.5 s to picture)
 ```
 
-The Apple TV can be on any HDMI port: set it with `tv.input_key` (`KEY_HDMI1`
-to `KEY_HDMI4`). The examples here use HDMI 2.
+At wake the Frame returns to its last used input, and HDMI-CEC brings it to
+the Apple TV's.
 
 ## Required settings
 
@@ -75,7 +75,6 @@ at startup goes to `ad-arta.crash.log`.
 | `tv.host` | TV IP address |
 | `tv.mac` | TV MAC address, for Wake-on-LAN |
 | `tv.token_file` | Pairing token file (relative to the config file) |
-| `tv.input_key` | Key for the Apple TV's HDMI port, sent when leaving Art Mode (e.g. `KEY_HDMI2`). Empty: the Frame returns to its last used input |
 | `appletv.identifier` | Apple TV identifier from `atvremote scan` |
 | `appletv.host` | Apple TV IP, skips discovery |
 
@@ -85,7 +84,7 @@ at startup goes to `ad-arta.crash.log`.
 |---|---|
 | `appletv.py` | Watch the Apple TV's power (pyatv), reconnect when lost |
 | `bridge.py` | One worker applies the latest wanted state; TV actions never overlap |
-| `tv.py` | Art Mode on/off and the input key: kept-open connections, fallbacks |
+| `tv.py` | Art Mode on/off: kept-open connection, fallbacks |
 | `frame.py` | Fixes to samsungtvws's art channel for the 2020 Frame |
 | `config.py`, `cli.py` | `config.toml` and the commands |
 
@@ -96,17 +95,17 @@ Choices, from measurements (Nov 2026):
   up to 111 s seen), but it is the trustworthy one and reports sleep at once.
   Wake acts on MRP. Sleep uses Companion, which can go silent; MRP "Off" for
   3 s is the backup (shorter dropouts happen while awake).
-- **Kept-open connections.** Opening a TLS websocket to the Frame takes
-  ~1.4 s, so one art and one remote connection stay open; an action takes
-  ~0.1 s. They are closed while the Frame is off or in standby (in standby it
-  still answers but never carries out a change), and reopen within 15 s of it being
-  back on (its motion sensor often wakes it before the remote press). Any
-  problem falls back to fresh connections.
+- **Kept-open connection.** Opening a TLS websocket to the Frame takes
+  ~1.4 s, so one art connection stays open; an action takes ~0.1 s. It is
+  closed while the Frame is off or in standby (in standby it still answers
+  but never carries out a change), and reopens within 15 s of it being back
+  on (its motion sensor often wakes it before the remote press). Any problem
+  falls back to fresh connections. The rare power key press opens its own.
 - **No fixed sleeps.** samsungtvws waits 1 s after every command by default;
   here every step waits for the TV's answer instead.
-- **Wake order.** The input key is sent before Art Mode off, so the HDMI handshake
-  starts during the Frame's transition. The remaining ~5 s of black (or a
-  short "No signal") is the Apple TV waking up.
+- **No input key.** The Frame returns to its last input by itself (an HDMI 4
+  key, tried Dec 2026, made waking from black no faster). The ~5 s of black (or a short "No
+  signal") after Art Mode off is the Apple TV waking up.
 - **Fallbacks.** TV off or in standby: Wake-on-LAN at once on wake; on sleep
   it is left off. A failed action is retried once. Art service stopped (the
   Frame does this after a while on HDMI): a short power key press restarts it.

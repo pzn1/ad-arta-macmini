@@ -14,7 +14,6 @@ class TVConfig:
     host: str
     mac: str = ""
     token_file: str = "tv-token.txt"
-    input_key: str = ""
 
 
 @dataclass

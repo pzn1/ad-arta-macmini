@@ -8,9 +8,6 @@ host = "192.168.1.50"
 mac = "AA:BB:CC:DD:EE:FF"
 # Where the pairing token is stored after you press "Allow" on the TV.
 token_file = "tv-token.txt"
-# Remote key for the Apple TV's input, sent when leaving Art Mode, e.g.
-# "KEY_HDMI2". Empty: the Frame returns to its last used input.
-input_key = "KEY_HDMI2"
 
 [appletv]
 # Apple TV identifier, from `atvremote scan`. Empty: the first Apple TV found.
