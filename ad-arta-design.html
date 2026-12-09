@@ -54,10 +54,10 @@
 <main>
 
 <h1>ad-arta: high-level design</h1>
-<p class="soft">How it works as of December 8, 2026</p>
+<p class="soft">How it works as of December 9, 2026</p>
 
 <p class="lead">ad-arta runs on the Mac mini and keeps the Frame in step with the Apple TV. When the Apple TV sleeps, the Frame shows art. When it wakes, the Frame leaves Art Mode.</p>
-<p><strong>Only an Apple TV power change makes ad-arta switch the Frame.</strong> Everything it polls is there to keep connections ready.</p>
+<p><strong>Only an Apple TV power change makes ad-arta switch the Frame.</strong> Everything it polls is there to keep its connection to the Frame ready.</p>
 
 <div class="flow">
   <div class="box"><b>Apple TV</b><span>Reports when it wakes or sleeps</span></div>
@@ -88,8 +88,8 @@
 
 <h3>What doesn't switch it</h3>
 <ul>
-  <li>The motion sensor turning the Frame on or the Frame going black. ad-arta only opens or closes its connections.</li>
-  <li>Someone changing Art Mode with the Samsung remote. ad-arta only logs it.</li>
+  <li>The motion sensor turning the Frame on or the Frame going black. ad-arta only opens or closes its connection.</li>
+  <li>Someone changing Art Mode with the Samsung remote. ad-arta only logs the new mode.</li>
   <li>ad-arta starting up. The first power report is only recorded.</li>
   <li>MRP dropping to Off for under 3 s, which happens while the Apple TV is awake.</li>
 </ul>
@@ -111,30 +111,43 @@
     <ol>
       <li>If the connection is open, turn Art Mode on. <strong>Usually sent within 0.1 s.</strong></li>
       <li>Otherwise, check the Frame's power. If it's off or in standby, <strong>leave it off</strong>.</li>
-      <li>Connect again. If the Art Mode service has stopped, press the Frame's power key to restart it, then wait up to 20 s.</li>
+      <li>Connect again. If the Art Mode service has stopped, press the Frame's power key to restart it (over a short-lived second connection), then wait up to 20 s.</li>
       <li>Turn Art Mode on if it isn't already.</li>
     </ol>
   </div>
 </div>
 <p class="soft" style="margin-top:14px">ad-arta sends no input key: at wake the Frame returns to its last input, and HDMI-CEC brings it to the Apple TV.</p>
 
-<h2>Polling and keeping connections ready</h2>
+<h2>How fast it is</h2>
+<p>Measured in December 2026 with the connection open.</p>
+<div class="wrap"><table>
+  <thead><tr><th>Step</th><th>Time</th></tr></thead>
+  <tbody>
+    <tr><th>Apple TV power change to command sent</th><td class="num">Under 0.1 s</td></tr>
+    <tr><th>Frame confirms Art Mode off</th><td class="num">About 1–3 s</td></tr>
+    <tr><th>Frame confirms Art Mode on</th><td class="num">About 3–3.5 s</td></tr>
+    <tr><th>Remote press to Apple TV picture</th><td class="num">About 4.5–6 s</td></tr>
+    <tr><th>Same, with the Frame black</th><td class="num">About 13–26 s, mostly the Frame starting up</td></tr>
+  </tbody>
+</table></div>
+
+<h2>Polling and keeping the connection ready</h2>
 <p>ad-arta doesn't poll the Apple TV for power; the reports are pushed. It polls only the Frame.</p>
 <div class="wrap"><table>
   <thead><tr><th>Activity</th><th>How often</th><th>What it does</th></tr></thead>
   <tbody>
     <tr><th>Frame power check</th><td class="num">Every 15 s</td><td>Asks whether the Frame is on, in standby or off. Runs day and night and never turns it on</td></tr>
-    <tr><th>Extra power check</th><td class="num">Within about 2 s</td><td>After each switch, or when a connection drops</td></tr>
+    <tr><th>Extra power check</th><td class="num">Within about 2 s</td><td>After each switch, or when the connection drops</td></tr>
     <tr><th>Connection upkeep</th><td class="num">Every 2 s</td><td>Reads waiting messages and answers the Frame's pings. Asks the Frame nothing</td></tr>
-    <tr><th>Reopening a connection</th><td class="num">5 s, up to 60 s</td><td>Only when the Frame is on. The wait doubles after each failure and resets after a switch or turn-on</td></tr>
+    <tr><th>Reopening the connection</th><td class="num">5 s, up to 60 s</td><td>Only when the Frame is on. The wait doubles after each failure and resets after a switch or turn-on</td></tr>
   </tbody>
 </table></div>
 
 <h3>By Frame state</h3>
 <div class="wrap"><table>
-  <thead><tr><th>Frame</th><th>Connections</th><th>From ad-arta</th><th>From the Frame</th></tr></thead>
+  <thead><tr><th>Frame</th><th>Connection</th><th>From ad-arta</th><th>From the Frame</th></tr></thead>
   <tbody>
-    <tr><th>On, Art Mode service running</th><td>One open, for Art Mode</td><td>Power check every 15 s and ping replies</td><td>About <span class="num">10 pings a minute</span></td></tr>
+    <tr><th>On, Art Mode service running</th><td>Open</td><td>Power check every 15 s and ping replies</td><td>About <span class="num">10 pings a minute</span></td></tr>
     <tr><th>On, Art Mode service stopped</th><td>Closed</td><td>Power check every 15 s, plus a reconnect try up to every 60 s</td><td>No pings</td></tr>
     <tr><th>Black (standby or off)</th><td>Closed</td><td>Power check every 15 s only</td><td>No pings</td></tr>
   </tbody>
