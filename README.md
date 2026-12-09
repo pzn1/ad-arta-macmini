@@ -6,8 +6,8 @@ Local fork of [tranquiloctopus/ad-arta](https://github.com/tranquiloctopus/ad-ar
 trimmed to this one job, running on a Mac mini.
 
 ```
-Siri Remote power button -> Apple TV sleeps -> Frame: Art Mode          (~1.3 s)
-Siri Remote any button   -> Apple TV wakes  -> Frame: Apple TV's HDMI   (~6.5 s to picture)
+Siri Remote power button -> Apple TV sleeps -> Frame: Art Mode          (~3.5 s)
+Siri Remote any button   -> Apple TV wakes  -> Frame: Apple TV's HDMI   (~5 s to picture)
 ```
 
 At wake the Frame returns to its last used input, and HDMI-CEC brings it to
@@ -51,7 +51,7 @@ don't share them.
 
 ## Service (launchd)
 
-Runs as a LaunchDaemon: starts at boot without anyone logging in, as user
+Runs as a LaunchDaemon: starts at boot without anyone logging in, as
 the user who installs it (ad-arta must be in `~/ad-arta`). Install once:
 
 ```sh
@@ -88,7 +88,7 @@ at startup goes to `ad-arta.crash.log`.
 | `frame.py` | Fixes to samsungtvws's art channel for the 2020 Frame |
 | `config.py`, `cli.py` | `config.toml` and the commands |
 
-Choices, from measurements (Nov 2026):
+Choices, from measurements (Nov-Dec 2026):
 
 - **Two Apple TV signals.** MRP (over the AirPlay pairing) reports a wake
   ~0.8 s after the press; Companion usually 4-15 s later (after a long sleep
@@ -104,8 +104,9 @@ Choices, from measurements (Nov 2026):
 - **No fixed sleeps.** samsungtvws waits 1 s after every command by default;
   here every step waits for the TV's answer instead.
 - **No input key.** The Frame returns to its last input by itself (an HDMI 4
-  key, tried Dec 2026, made waking from black no faster). The ~5 s of black (or a short "No
-  signal") after Art Mode off is the Apple TV waking up.
+  key, tried Dec 2026, made waking from black no faster). The few seconds of
+  black (or a short "No signal") after Art Mode off are the Apple TV waking up.
+  From fully black the Frame itself takes 13-26 s to start, always in Art Mode.
 - **Fallbacks.** TV off or in standby: Wake-on-LAN at once on wake; on sleep
   it is left off. A failed action is retried once. Art service stopped (the
   Frame does this after a while on HDMI): a short power key press restarts it.
@@ -125,6 +126,8 @@ Choices, from measurements (Nov 2026):
   a while on HDMI; ad-arta wakes it with a short power key press.
 - **Art Mode turns off after a few minutes at night:** the Frame's own Sleep
   After / motion sensor setting.
+- **The Frame turns itself on at night:** check that it isn't added in the
+  SmartThings app. Removing it there stopped this (Dec 2026).
 
 ## Development
 
