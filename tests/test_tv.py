@@ -296,6 +296,13 @@ def test_ensure_on_gives_up(tmp_path, monkeypatch):
     assert packets
 
 
+def test_ensure_on_skips_the_check_when_the_keeper_saw_the_tv_off(tmp_path, monkeypatch):
+    tv, packets = wol_tv(tmp_path, monkeypatch, ["on"])  # only the check after the packet
+    tv._probed_power = "off"
+    assert tv.ensure_on() is True
+    assert packets == ["AA:BB:CC:DD:EE:FF"]
+
+
 def test_ensure_on_needs_a_mac(tmp_path, monkeypatch):
     tv, packets = wol_tv(tmp_path, monkeypatch, ["off"], mac="")
     with pytest.raises(RuntimeError, match="mac"):

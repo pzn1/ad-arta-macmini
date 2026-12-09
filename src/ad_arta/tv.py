@@ -374,9 +374,11 @@ class FrameTV:
     def ensure_on(self) -> bool:
         """Wake the TV with Wake-on-LAN if it is off or in standby.
 
-        Return True if it had to be woken.
+        Return True if it had to be woken. If the keeper last saw it off, send
+        at once: an off Frame doesn't answer, so the check would wait out its
+        timeout first. A packet to a Frame that is on meanwhile does nothing.
         """
-        if self.power_state() == "on":
+        if self._probed_power not in ("standby", "off") and self.power_state(timeout=POWER_PROBE_TIMEOUT) == "on":
             return False
         if not self.cfg.mac:
             raise RuntimeError("TV is off and no [tv] mac is set, so it can't be woken up")

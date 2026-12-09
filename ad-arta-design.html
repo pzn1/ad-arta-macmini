@@ -101,7 +101,7 @@
     <h3>Apple TV wakes</h3>
     <ol>
       <li>If the connection is open, turn Art Mode off. <strong>Usually sent within 0.1 s.</strong></li>
-      <li>Otherwise, check the Frame's power. If it's off or in standby, send Wake-on-LAN until it's on, for about 60 s.</li>
+      <li>Otherwise, if the last check found the Frame black, send Wake-on-LAN at once and keep sending until it's on, for about 60 s. If not, check its power first.</li>
       <li>Connect again (about 1.4 s). If the Frame has just come on, wait up to 15 s for its Art Mode service.</li>
       <li>Turn Art Mode off. If the service isn't running, Art Mode is already off.</li>
     </ol>
