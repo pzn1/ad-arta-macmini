@@ -251,8 +251,10 @@ class FrameTV:
         # log, so a slow answer doesn't matter.
         art.connection.settimeout(WARM_REPLY_TIMEOUT)
         try:
-            log.info("Frame connected, Art Mode %s", art.get_artmode())
+            self._reported_art_mode = art.get_artmode()
+            log.info("Frame connected, Art Mode %s", self._reported_art_mode)
         except Exception as err:  # noqa: BLE001
+            self._reported_art_mode = None
             log.info("Frame connected, Art Mode unknown (%s)", type(err).__name__)
         if art.connection is not None:
             art.connection.settimeout(art.timeout)

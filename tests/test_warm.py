@@ -86,6 +86,20 @@ def test_opening_warm_art_survives_a_slow_state_answer(tmp_path, monkeypatch, fa
     assert not art.closed and art.connection.timeout == art.timeout
 
 
+def test_art_mode_logged_again_after_a_change_while_disconnected(tmp_path, monkeypatch, caplog):
+    caplog.set_level(logging.INFO)
+    tv = make_tv(tmp_path)
+    tv._log_art_mode("off")
+    # Closed meanwhile; Art Mode turned on over another connection.
+    art = FakeArt("on")
+    art.ready = True
+    art.open = lambda **kw: None
+    monkeypatch.setattr(tv, "_art", lambda: art)
+    tv._open_warm_art()
+    tv._log_art_mode("off")
+    assert caplog.text.count("Frame reports Art Mode off") == 2
+
+
 class FakeClient:
     def __init__(self, ws=None):
         self.connection = ws or FakeWS()
