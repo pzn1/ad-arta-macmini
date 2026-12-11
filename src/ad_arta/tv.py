@@ -28,12 +28,15 @@ CLIENT_NAME = "ad-arta"
 urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
 
 # Art service stopped (the Frame does that after a while on HDMI): how long
-# to wait for it before pressing the power key, and after pressing it (it
-# rejoined ~7 s after a press). The wait before pressing only applies while
-# the service is on the channel but not ready; when it is missing altogether
-# the key is pressed at once.
+# to wait for it before pressing the power key, and after pressing it. The
+# wait before pressing only applies while the service is on the channel but
+# not ready; when it is missing altogether the key is pressed at once. Out of
+# ~30 presses, every one that worked had Art Mode on within 10 s; the few that
+# didn't never came back, and a second press fixed them. So give up after 12 s
+# and let the bridge's retry press again at once.
 READY_WAIT_BEFORE_WAKE = 8.0
-WAKE_WAIT = 20.0
+WAKE_WAIT = 12.0
+PRESS_AGAIN_WITHIN = 30.0     # a retry this soon after a failed press presses at once
 REMOTE_WAKE_TIMEOUT = 20.0
 WOL_TIMEOUT = 60.0            # keep sending Wake-on-LAN this long (one start took >30 s)
 
@@ -141,6 +144,7 @@ class FrameTV:
         self._last_probe = float("-inf")
         self._was_open = False  # warm connection open at the last keeper loop
         self._on_since = float("-inf")  # when the keeper saw the TV turn on
+        self._press_failed_at = float("-inf")  # last power press that didn't help
 
     # --- actions -----------------------------------------------------------
 
@@ -378,8 +382,10 @@ class FrameTV:
         """Set Art Mode over a fresh connection, waking the art service if needed."""
         wanted = "on" if on else "off"
         art = None
+        # After a press that didn't help, waiting again only delays the next one.
+        press_again = time.monotonic() - self._press_failed_at < PRESS_AGAIN_WITHIN
         try:
-            if just_woke:
+            if just_woke and not press_again:
                 # Right after turning on, the TV may refuse connections for a
                 # moment and the art service joins late: keep reconnecting.
                 art = self._open_art_when_ready(READY_WAIT)
@@ -387,7 +393,8 @@ class FrameTV:
                 art = self._art()
                 # Missing altogether means the TV stopped it: press at once.
                 # (After waking, the wait above already gave it its time.)
-                art.open(ready_wait=0 if just_woke else READY_WAIT_BEFORE_WAKE, wait_if_absent=0)
+                quick = just_woke or press_again
+                art.open(ready_wait=0 if quick else READY_WAIT_BEFORE_WAKE, wait_if_absent=0)
             if not art.ready and not on:
                 # Art Mode needs the art service, so with the service stopped
                 # the TV isn't showing art. Pressing power here would switch
@@ -405,6 +412,7 @@ class FrameTV:
                 self._press_power()
                 art = self._open_art_when_ready(WAKE_WAIT)
                 if art is None:
+                    self._press_failed_at = time.monotonic()
                     raise RuntimeError(DID_NOT_START)
             self._apply(art, art.get_artmode(), wanted)
         except _NETWORK_ERRORS as err:

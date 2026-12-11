@@ -307,3 +307,25 @@ def test_ensure_on_needs_a_mac(tmp_path, monkeypatch):
     tv, packets = wol_tv(tmp_path, monkeypatch, ["off"], mac="")
     with pytest.raises(RuntimeError, match="mac"):
         tv.ensure_on()
+
+
+def test_retry_after_a_failed_press_presses_again_at_once(tmp_path, monkeypatch):
+    tv, art = tv_with_fake_art(tmp_path, monkeypatch, ready=False, ready_after_power=False, mode="off")
+    with pytest.raises(RuntimeError, match="didn't start"):
+        tv.set_art_mode(True)
+    assert tv.power_presses == 1
+    # The retry looks like a fresh turn-on (the press made the TV drop off the
+    # network), but it must not wait for the service again before pressing.
+    waits = []
+    real = tv._open_art_when_ready
+    monkeypatch.setattr(tv, "_open_art_when_ready", lambda s: waits.append(s) or real(s))
+    def press_that_works():
+        tv.power_presses += 1
+        art.ready_after_power = True
+
+    monkeypatch.setattr(tv, "_press_power", press_that_works)
+    art.opened_with = None
+    tv.set_art_mode(True, just_woke=True)
+    assert waits == [tv_mod.WAKE_WAIT]  # only the wait after pressing
+    assert art.opened_with == (0, 0)
+    assert tv.power_presses == 2 and art.set_calls == ["on"]

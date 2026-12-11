@@ -109,7 +109,8 @@ Choices, from measurements (Nov-Dec 2026):
   From fully black the Frame itself takes 13-26 s to start, always in Art Mode.
 - **Fallbacks.** TV off or in standby: Wake-on-LAN at once on wake; on sleep
   it is left off. A failed action is retried once. Art service stopped (the
-  Frame does this after a while on HDMI): a short power key press restarts it.
+  Frame does this after a while on HDMI): a short power key press restarts it,
+  usually within 10 s. If it isn't back in 12 s, the retry presses again at once.
   The press sometimes wakes the Apple TV again over HDMI-CEC. Delaying it
   30 s didn't help, and leaving it out (the Frame then stays on HDMI) didn't
   stop the Apple TV's slow or hung wakes (Dec 2026), so it stays.
